@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { DataSource } from 'typeorm';
 import { AddAgentCredentialsAndEnrollmentCodes1764280000000 } from './migrations/1764280000000-AddAgentCredentialsAndEnrollmentCodes.js';
 
@@ -12,6 +13,6 @@ export const AppDataSource = new DataSource({
   url: runtimeVars.DATABASE_URL,
   synchronize: false,
   logging: runtimeVars.TYPEORM_LOGGING === 'true',
-  entities: ['dist/src/**/*.entity.js', 'dist/src/**/entity/*.js'],
+  entities: ['dist/**/*.entity.js', 'dist/**/entity/*.js'],
   migrations: [AddAgentCredentialsAndEnrollmentCodes1764280000000],
 });
