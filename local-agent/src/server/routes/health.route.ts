@@ -21,6 +21,17 @@ export async function registerHealthRoute(
 
   if (queueService) {
     app.get('/events', async (request, reply) => {
+      const lockState = queueService.getLockState();
+      if (lockState.state === 'LOCKED') {
+        return reply.code(423).send({
+          status: 'locked',
+          error: 'QUEUE_KEY_LOCKED',
+          message:
+            lockState.reason ??
+            'Encrypted local queue is locked because OS credential storage is unavailable.',
+        });
+      }
+
       const query = request.query as { limit?: string } | undefined;
       const parsedLimit = Number(query?.limit ?? 50);
       const safeLimit =

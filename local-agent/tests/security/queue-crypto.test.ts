@@ -285,4 +285,104 @@ describe('Phase 3 Gate: Encrypted SQLite Queue & Key Management', () => {
     expect(queue.pruneExpiredEvents(60_000)).toBe(1);
     expect(queue.getStats().totalCount).toBe(0);
   });
+
+  it('migrates seamlessly when pre-encryption legacy rows exist alongside new encrypted events', () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'local-agent-legacy-db-'));
+    const dbPath = join(tempDir, 'legacy.db');
+
+    // Create a DB containing pre-Phase-3 plaintext row with key_id = 'legacy'
+    const seedDb = new DatabaseSync(dbPath);
+    seedDb.exec(`
+      CREATE TABLE event_queue (
+        event_id TEXT PRIMARY KEY,
+        dedupe_key TEXT NOT NULL UNIQUE,
+        event_type TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        retry_count INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at TEXT NOT NULL,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        delivered_at TEXT,
+        schema_version TEXT NOT NULL DEFAULT '1.0.0',
+        key_id TEXT NOT NULL DEFAULT 'legacy'
+      );
+    `);
+    const legacyEvent = {
+      eventId: '00000000-0000-4000-8000-000000000123',
+      dedupeKey: 'b'.repeat(64),
+      schemaVersion: '1.0.0',
+      source: {
+        integration: 'claude-code',
+        connectorVersion: '1.0.0',
+        deviceId: 'legacy-device',
+        sourceKind: 'connector_hook',
+      },
+      eventType: 'file.read',
+      category: 'file_access',
+      occurredAt: '2026-11-26T00:00:00.000Z',
+      confidence: 'observed',
+      severity: 'info',
+      summary: 'Legacy event',
+      correlationId: null,
+      metadata: { pathClass: 'SOURCE_FILE' },
+      redaction: { applied: false, rules: [], redactedCount: 0 },
+    };
+    seedDb
+      .prepare(
+        `INSERT INTO event_queue (event_id, dedupe_key, event_type, severity, payload_json, status, retry_count, next_attempt_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'DELIVERED', 0, ?, ?, ?)`,
+      )
+      .run(
+        legacyEvent.eventId,
+        legacyEvent.dedupeKey,
+        legacyEvent.eventType,
+        legacyEvent.severity,
+        JSON.stringify(legacyEvent),
+        legacyEvent.occurredAt,
+        legacyEvent.occurredAt,
+        legacyEvent.occurredAt,
+      );
+    seedDb.close();
+
+    const storeMap = new Map<string, string>();
+    const keyProvider = new OsCredentialKeyProvider({
+      store: {
+        name: 'mock-os-keychain',
+        getSecret: (svc, acct) => storeMap.get(`${svc}:${acct}`) ?? null,
+        setSecret: (svc, acct, val) => {
+          storeMap.set(`${svc}:${acct}`, val);
+          return true;
+        },
+      },
+    });
+
+    const queue = new QueueService({ dbPath, keyProvider });
+    openRepos.push(queue);
+
+    // Must unlock cleanly without falsely entering LOCKED state on legacy plaintext rows
+    expect(queue.getLockState().state).toBe('UNLOCKED');
+    expect(queue.listRecent(10)).toHaveLength(1);
+
+    // New events encrypt cleanly alongside legacy row
+    const mapper = new ClaudeCodeEventMapper('1.0.0');
+    const processor = new EventProcessor({
+      eventNormalizer: new EventNormalizer({ deviceId: 'legacy-device' }),
+      queueService: queue,
+    });
+    const { normalizedEvent } = processor.processMappedEvent(
+      mapper.mapHookToEvent({
+        hook_event_name: 'PostToolUse',
+        tool_name: 'Read',
+        tool_use_id: 'toolu_legacy_next',
+        tool_input: { file_path: '/workspace/new.ts' },
+      }),
+    );
+
+    const newRow = queue.findById(normalizedEvent.eventId);
+    expect(newRow?.payloadJson).toContain('"algorithm":"A256GCM"');
+    expect(queue.listRecent(10)).toHaveLength(2);
+  });
 });

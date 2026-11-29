@@ -147,12 +147,27 @@ export class NativeOsCredentialStoreAdapter implements OsCredentialStoreAdapter 
   public getSecret(service: string, account: string): string | null {
     try {
       if (this.platform === 'linux') {
-        const out = execFileSync(
-          'secret-tool',
-          ['lookup', 'service', service, 'account', account],
-          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 },
-        ).trim();
-        return out.length > 0 ? out : null;
+        try {
+          const out = execFileSync(
+            'secret-tool',
+            ['lookup', 'service', service, 'account', account],
+            { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 },
+          ).trim();
+          if (out.length > 0) return out;
+        } catch {
+          // Fallback to PyGObject libsecret (gi.repository.Secret) when secret-tool CLI is absent
+        }
+        const pyScript =
+          "import sys, gi; gi.require_version('Secret','1'); from gi.repository import Secret; " +
+          "s=Secret.Schema.new('org.freedesktop.Secret.Generic',Secret.SchemaFlags.NONE,{'service':Secret.SchemaAttributeType.STRING,'account':Secret.SchemaAttributeType.STRING}); " +
+          'v=Secret.password_lookup_sync(s,{"service":sys.argv[1],"account":sys.argv[2]},None); ' +
+          "sys.stdout.write(v or '')";
+        const pyOut = execFileSync('python3', ['-c', pyScript, service, account], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+          timeout: 4000,
+        }).trim();
+        return pyOut.length > 0 ? pyOut : null;
       }
       if (this.platform === 'darwin') {
         const out = execFileSync(
@@ -171,10 +186,26 @@ export class NativeOsCredentialStoreAdapter implements OsCredentialStoreAdapter 
   public setSecret(service: string, account: string, secret: string): boolean {
     try {
       if (this.platform === 'linux') {
+        try {
+          execFileSync(
+            'secret-tool',
+            ['store', '--label', `${service} (${account})`, 'service', service, 'account', account],
+            { input: secret, encoding: 'utf8', stdio: ['pipe', 'ignore', 'ignore'], timeout: 3000 },
+          );
+          return true;
+        } catch {
+          // Fallback to PyGObject libsecret (gi.repository.Secret) when secret-tool CLI is absent
+        }
+        const pyScript =
+          "import sys, gi; gi.require_version('Secret','1'); from gi.repository import Secret; " +
+          "s=Secret.Schema.new('org.freedesktop.Secret.Generic',Secret.SchemaFlags.NONE,{'service':Secret.SchemaAttributeType.STRING,'account':Secret.SchemaAttributeType.STRING}); " +
+          'val=sys.stdin.read(); ' +
+          "ok=Secret.password_store_sync(s,{'service':sys.argv[1],'account':sys.argv[2]},Secret.COLLECTION_DEFAULT,sys.argv[3],val,None); " +
+          'sys.exit(0 if ok else 1)';
         execFileSync(
-          'secret-tool',
-          ['store', '--label', `${service} (${account})`, 'service', service, 'account', account],
-          { input: secret, encoding: 'utf8', stdio: ['pipe', 'ignore', 'ignore'], timeout: 3000 },
+          'python3',
+          ['-c', pyScript, service, account, `${service} (${account})`],
+          { input: secret, encoding: 'utf8', stdio: ['pipe', 'ignore', 'ignore'], timeout: 4000 },
         );
         return true;
       }

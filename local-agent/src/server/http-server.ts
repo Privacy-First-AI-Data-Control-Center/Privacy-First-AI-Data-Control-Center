@@ -116,6 +116,14 @@ export async function buildServer(
     credentialToken: config.agentCredentialToken,
   });
 
+  const resolvedHealthService =
+    options.healthService ??
+    new HealthService({
+      version: '1.0.0',
+      getQueueStats: () => queueService.getStats(),
+      getEnrollmentState: () => agentAuthService.getEnrollmentState(),
+    });
+
   const backendClient = new BackendClient({
     baseUrl: config.backendBaseUrl,
     agentAuthService,
@@ -236,13 +244,29 @@ export async function buildServer(
     });
   });
 
-  await registerHealthRoute(server, { healthService, queueService });
+  await registerHealthRoute(server, {
+    healthService: options.healthService ?? resolvedHealthService ?? healthService,
+    queueService,
+  });
   await registerClaudeCodeRoute(server, {
     configService: config,
     hookHandler,
     policyEngine,
   });
 
+  const lockState = queueService.getLockState();
+  if (lockState.state === 'LOCKED') {
+    server.log.error(
+      { reason: lockState.reason },
+      'Encrypted local SQLite queue is LOCKED — hook events cannot be enqueued or synced until OS credential storage is unlocked',
+    );
+  }
+  if (!agentAuthService.isAuthenticated()) {
+    server.log.warn(
+      { enrollmentState: agentAuthService.getEnrollmentState(), backendBaseUrl: config.backendBaseUrl },
+      'Local agent is UNENROLLED — events are queued locally on disk until AGENT_CREDENTIAL_TOKEN is configured or POST /enroll completes',
+    );
+  }
   server.get('/policies', async () => policyEngine.getCachedPolicies());
   server.post('/policies/sync', async () => {
     const result = await policyEngine.syncFromBackend();
@@ -250,6 +274,55 @@ export async function buildServer(
       ...result,
       ...policyEngine.getCachedPolicies(),
     };
+  });
+  server.post('/sync', async () => {
+    const flushResult = await backendClient.flushPendingQueueBatch(queueService, 50);
+    return {
+      ...flushResult,
+      enrollmentState: agentAuthService.getEnrollmentState(),
+      queue: queueService.getStats(),
+    };
+  });
+
+  server.post('/enroll', async (request, reply) => {
+    const body = (request.body ?? {}) as {
+      enrollmentToken?: string;
+      deviceName?: string;
+      installationId?: string;
+      deviceId?: number;
+    };
+    const enrollmentToken = typeof body.enrollmentToken === 'string' ? body.enrollmentToken.trim() : '';
+    if (!enrollmentToken) {
+      return reply.code(400).send({
+        status: 'error',
+        error: 'INVALID_ENROLLMENT_REQUEST',
+        message: 'enrollmentToken is required.',
+      });
+    }
+    const result = await backendClient.completeEnrollment({
+      enrollmentToken,
+      deviceName: body.deviceName?.trim() || resolvedDeviceId,
+      agentVersion: '1.0.0',
+      installationId: body.installationId?.trim() || `agent-${resolvedDeviceId}`,
+    });
+    if (!result.ok) {
+      return reply.code(result.statusCode || 502).send(
+        result.data ?? {
+          status: 'error',
+          error: 'ENROLLMENT_FAILED',
+          message: result.errorMessage ?? 'Backend enrollment failed.',
+        },
+      );
+    }
+    void triggerPolicySync();
+    void triggerBackgroundFlush();
+    return reply.code(200).send({
+      status: 'enrolled',
+      enrollmentState: agentAuthService.getEnrollmentState(),
+      deviceId: agentAuthService.getDeviceId(),
+      note: 'Save the issued agentCredential to AGENT_CREDENTIAL_TOKEN in local-agent/.env for persistence across restarts.',
+      backendResponse: result.data,
+    });
   });
 
   return server;

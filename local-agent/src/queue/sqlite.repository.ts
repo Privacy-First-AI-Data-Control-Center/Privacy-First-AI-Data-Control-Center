@@ -207,21 +207,25 @@ export class SqliteQueueRepository {
 
   private initializeCrypto(): void {
     const expectedKeyId = this.getMeta('active_key_id');
-    const rowCount = (
-      this.db.prepare(`SELECT COUNT(*) as count FROM ${QUEUE_TABLE_NAME}`).get() as {
-        count: number;
-      }
+    const encryptedRowCount = (
+      this.db
+        .prepare(
+          `SELECT COUNT(*) as count FROM ${QUEUE_TABLE_NAME} WHERE key_id != 'legacy'`,
+        )
+        .get() as { count: number }
     ).count;
 
     try {
       const activeEntry = this.keyProvider.loadOrInitializeMasterKey({
         expectedKeyId,
-        hasExistingEncryptedData: rowCount > 0 || expectedKeyId !== null,
+        hasExistingEncryptedData: encryptedRowCount > 0 || expectedKeyId !== null,
       });
 
-      // Load any historical key IDs referenced by existing queued rows
+      // Load any historical key IDs referenced by existing queued encrypted rows
       const distinctKeyRows = this.db
-        .prepare(`SELECT DISTINCT key_id FROM ${QUEUE_TABLE_NAME}`)
+        .prepare(
+          `SELECT DISTINCT key_id FROM ${QUEUE_TABLE_NAME} WHERE key_id != 'legacy'`,
+        )
         .all() as Array<{ key_id: string }>;
 
       const previousEntries = [];
@@ -343,8 +347,13 @@ export class SqliteQueueRepository {
     };
   }
 
-  public decryptRowPayload(row: Pick<QueuedEventRow, 'eventId' | 'schemaVersion' | 'payloadJson'>): NormalizedAgentEvent {
+  public decryptRowPayload(
+    row: Pick<QueuedEventRow, 'eventId' | 'schemaVersion' | 'keyId' | 'payloadJson'>,
+  ): NormalizedAgentEvent {
     const crypto = this.requireUnlockedCrypto();
+    if (row.keyId === 'legacy') {
+      return JSON.parse(row.payloadJson) as NormalizedAgentEvent;
+    }
     const plaintext = crypto.decryptJson(
       row.payloadJson,
       this.aadFor(row.eventId, row.schemaVersion),

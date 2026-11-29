@@ -39,6 +39,7 @@ describe('Stage 1: Local Agent Foundation & Health Endpoint', () => {
       status: 'ok',
       service: 'local-agent',
       version: '1.0.0',
+      enrollmentState: 'UNENROLLED',
       uptimeSeconds: expect.any(Number),
       timestamp: expect.any(String),
       queue: {
