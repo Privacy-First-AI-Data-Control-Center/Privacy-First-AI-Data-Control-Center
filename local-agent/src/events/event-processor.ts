@@ -1,5 +1,6 @@
 import type { MappedClaudeCodeEvent } from '../connectors/claude-code/event-mapper.js';
 import type { ClaudeCodeHookPayload } from '../connectors/claude-code/hook-handler.js';
+import { PrivacyPipeline } from '../privacy/pipeline.js';
 import type { EnqueueResult } from '../queue/sqlite.repository.js';
 import { QueueService } from '../queue/queue.service.js';
 import {
@@ -17,22 +18,25 @@ export interface ProcessedEventResult {
 
 export interface EventProcessorOptions {
   redactionService?: RedactionService;
+  privacyPipeline?: PrivacyPipeline;
   eventNormalizer?: EventNormalizer;
   queueService?: QueueService;
 }
 
 /**
  * Orchestrates the event pipeline:
- * Mapped Event + Transient In-Memory Payload Scan -> Allowlisted Projection -> Canonical Normalization -> Persistent Queue.
+ * Mapped Event + Transient In-Memory Layered Privacy Inspection -> Allowlisted Projection -> Canonical Normalization -> Persistent Queue.
  * Raw inputs are inspected in memory only for detection telemetry and are NEVER persisted.
  */
 export class EventProcessor {
   private readonly redactionService: RedactionService;
+  private readonly privacyPipeline: PrivacyPipeline;
   private readonly eventNormalizer: EventNormalizer;
   private readonly queueService: QueueService;
 
   constructor(options: EventProcessorOptions = {}) {
     this.redactionService = options.redactionService ?? new RedactionService();
+    this.privacyPipeline = options.privacyPipeline ?? new PrivacyPipeline();
     this.eventNormalizer = options.eventNormalizer ?? new EventNormalizer();
     this.queueService = options.queueService ?? new QueueService();
   }
@@ -53,19 +57,39 @@ export class EventProcessor {
     });
 
     const matchedRules = new Set<SensitiveRuleId>(safeScan.matchedRules);
+    const detectedCategories = new Set<string>(safeScan.data.metadata.categories ?? []);
     let redactedCount = safeScan.redactedCount;
 
-    // 3. Transient in-memory scan of raw tool input / error so redaction metrics
-    //    are recorded WITHOUT retaining any raw input text in telemetry.
+    // 3. Transient in-memory scan of raw tool input / error using both RedactionService
+    //    and layered PrivacyPipeline so detection telemetry is recorded WITHOUT
+    //    retaining any raw input text in logs, metadata, or SQLite.
     if (rawPayloadForInspection) {
-      const transientScan = this.redactionService.redactObject({
+      const transientTarget = {
         tool_input: rawPayloadForInspection.tool_input ?? null,
         error: rawPayloadForInspection.error ?? null,
-      });
+      };
+
+      const transientScan = this.redactionService.redactObject(transientTarget);
       for (const ruleId of transientScan.matchedRules) {
         matchedRules.add(ruleId);
       }
-      redactedCount += transientScan.redactedCount;
+
+      const layeredInspection = this.privacyPipeline.inspectObject(transientTarget);
+      for (const category of layeredInspection.categories) {
+        detectedCategories.add(category);
+      }
+
+      redactedCount += Math.max(
+        transientScan.redactedCount,
+        layeredInspection.secretDetectionCount,
+      );
+    }
+
+    const finalMetadataInput: Record<string, unknown> = {
+      ...(safeScan.data.metadata as Record<string, unknown>),
+    };
+    if (detectedCategories.size > 0) {
+      finalMetadataInput.categories = Array.from(detectedCategories);
     }
 
     // 4. Normalize into canonical allowlisted schema with deterministic dedupeKey
@@ -73,9 +97,7 @@ export class EventProcessor {
       mappedEvent,
       {
         summary: safeScan.data.summary,
-        metadata: projectSafeMetadata(
-          safeScan.data.metadata as Record<string, unknown>,
-        ),
+        metadata: projectSafeMetadata(finalMetadataInput),
         applied: redactedCount > 0,
         matchedRules: Array.from(matchedRules),
         redactedCount,
@@ -89,6 +111,10 @@ export class EventProcessor {
       normalizedEvent,
       queueResult,
     };
+  }
+
+  public getPrivacyPipeline(): PrivacyPipeline {
+    return this.privacyPipeline;
   }
 
   public getQueueService(): QueueService {

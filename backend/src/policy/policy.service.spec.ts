@@ -1,0 +1,184 @@
+import { describe, expect, it, vi } from 'vitest';
+import { PolicyService } from './policy.service.js';
+import { PolicyStatus } from './enums/policy-status.enum.js';
+import { RuleEffect, RuleType } from './enums/policy-rule.enum.js';
+
+describe('PolicyService test & workspace simulator', () => {
+  const makeService = (policies: unknown[], versionsByPolicyId: Record<number, unknown>) => {
+    const policyRepo = {
+      find: vi.fn(async () => policies),
+      findOne: vi.fn(async ({ where }: { where: { id: number } }) =>
+        policies.find((p: any) => p.id === where.id) ?? null,
+      ),
+      save: vi.fn(),
+      update: vi.fn(),
+      softDelete: vi.fn(),
+    };
+    const versionRepo = {
+      findOne: vi.fn(async ({ where }: { where: { policy?: { id: number }; id?: number } }) => {
+        if (where.policy?.id) {
+          return versionsByPolicyId[where.policy.id] ?? null;
+        }
+        return Object.values(versionsByPolicyId).find((v: any) => v.id === where.id) ?? null;
+      }),
+      save: vi.fn(),
+    };
+    const ruleRepo = {
+      save: vi.fn(),
+      delete: vi.fn(),
+    };
+    const emailService = { sendMail: vi.fn() };
+
+    return {
+      service: new PolicyService(
+        policyRepo as never,
+        versionRepo as never,
+        ruleRepo as never,
+        emailService as never,
+      ),
+      policyRepo,
+      versionRepo,
+      ruleRepo,
+    };
+  };
+
+  it('evaluates synthetic metadata against all active policies and returns highest-precedence decision without persistence', async () => {
+    const activePolicies = [
+      { id: 101, name: 'Warn on Claude Code Tool Use', priority: 10, status: PolicyStatus.ACTIVE },
+      { id: 102, name: 'Block Secret Files & Keys', priority: 20, status: PolicyStatus.ACTIVE },
+    ];
+    const versions = {
+      101: {
+        id: 1001,
+        versionNumber: 1,
+        policy_rules: [
+          {
+            id: 501,
+            ruleType: RuleType.INTEGRATION,
+            condition: { connectors: ['claude-code'] },
+            effect: RuleEffect.WARN,
+            enabled: true,
+            position: 0,
+          },
+        ],
+      },
+      102: {
+        id: 1002,
+        versionNumber: 2,
+        policy_rules: [
+          {
+            id: 502,
+            ruleType: RuleType.SENSITIVE_DATA,
+            condition: { sensitiveTypes: ['API_KEY', 'SECRET_FILE'], pathClasses: ['env_file'] },
+            effect: RuleEffect.BLOCK,
+            enabled: true,
+            position: 0,
+          },
+        ],
+      },
+    };
+
+    const { service, policyRepo, versionRepo, ruleRepo } = makeService(activePolicies, versions);
+
+    const result = await service.simulate(7, {
+      connector: 'claude-code',
+      eventType: 'file_read',
+      toolName: 'Read',
+      pathClass: 'env_file',
+      commandRiskLevel: 'high',
+      categories: ['SECRET_FILE'],
+    });
+
+    expect(result).toEqual({
+      decision: RuleEffect.BLOCK,
+      matchedPolicyId: 102,
+      matchedPolicyName: 'Block Secret Files & Keys',
+      matchedRuleId: 502,
+      reasonCode: 'POLICY_SENSITIVE_DATA_BLOCK',
+      categories: ['SECRET_FILE'],
+    });
+
+    // Must not persist anything
+    expect(policyRepo.save).not.toHaveBeenCalled();
+    expect(versionRepo.save).not.toHaveBeenCalled();
+    expect(ruleRepo.save).not.toHaveBeenCalled();
+  });
+
+  it('returns ALLOW with null match metadata when no active policy rule matches', async () => {
+    const activePolicies = [
+      { id: 102, name: 'Block Secret Files', priority: 20, status: PolicyStatus.ACTIVE },
+    ];
+    const versions = {
+      102: {
+        id: 1002,
+        versionNumber: 1,
+        policy_rules: [
+          {
+            id: 502,
+            ruleType: RuleType.SENSITIVE_DATA,
+            condition: { sensitiveTypes: ['SSH_KEY'] },
+            effect: RuleEffect.BLOCK,
+            enabled: true,
+            position: 0,
+          },
+          {
+            id: 503,
+            ruleType: RuleType.EVENT_TYPE,
+            condition: { eventTypes: ['file_read'] },
+            effect: RuleEffect.BLOCK,
+            enabled: false, // disabled rule must be ignored
+            position: 1,
+          },
+        ],
+      },
+    };
+
+    const { service } = makeService(activePolicies, versions);
+
+    const result = await service.simulate(7, {
+      connector: 'cursor',
+      eventType: 'file_read',
+      toolName: 'Read',
+      pathClass: 'source_code',
+      commandRiskLevel: 'low',
+      categories: [],
+    });
+
+    expect(result).toEqual({
+      decision: RuleEffect.ALLOW,
+      matchedPolicyId: null,
+      matchedPolicyName: null,
+      matchedRuleId: null,
+      reasonCode: 'NO_ACTIVE_POLICY_RULE_MATCHED',
+      categories: [],
+    });
+  });
+
+  it('supports both sensitiveTypes and sensitiveType in PolicyService.test', async () => {
+    const policies = [{ id: 10, name: 'Sensitive Guard', priority: 1, status: PolicyStatus.ACTIVE }];
+    const versions = {
+      10: {
+        id: 55,
+        versionNumber: 1,
+        policy_rules: [
+          {
+            id: 99,
+            ruleType: RuleType.SENSITIVE_DATA,
+            condition: { sensitiveTypes: ['API_KEY'] },
+            effect: RuleEffect.REDACT,
+            enabled: true,
+            position: 0,
+          },
+        ],
+      },
+    };
+
+    const { service } = makeService(policies, versions);
+
+    const withPlural = await service.test(1, 10, { sensitiveTypes: ['API_KEY'] });
+    expect(withPlural.decision).toBe(RuleEffect.REDACT);
+
+    const withSingular = await service.test(1, 10, { sensitiveType: ['API_KEY'] });
+    expect(withSingular.decision).toBe(RuleEffect.REDACT);
+  });
+});

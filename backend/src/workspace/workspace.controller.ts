@@ -1,46 +1,76 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
-import { WorkspaceService } from './workspace.service.js';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseIntPipe,
+  Patch,
+  Post,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { WorkspaceService, type WorkspaceWithRole } from './workspace.service.js';
 import { JwtGuard } from '../auth/jwtGuard.guard.js';
-import { RolesGuard } from '../auth/roles/roles.guard.js';
-import { Roles } from '../auth/roles/roles.decorator.js';
+import { WorkspaceRoleGuard } from '../alert/guard/workspace-role.guard.js';
+import { WorkspaceRoles } from '../alert/guard/workspace-roles.decorator.js';
 import { Role } from '../user/enum/role.js';
 import { CreateWorkspaceDto } from './dto/create-workspace.dto.js';
-import { Workspaces } from './entity/workspaces.js';
 import { UpdateWorkspaceDto } from './dto/update-workspace.sto.js';
+import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 
+@ApiTags('Workspaces')
 @Controller('workspace')
-@UseGuards(JwtGuard, RolesGuard)
+@UseGuards(JwtGuard)
 export class WorkspaceController {
   constructor(private readonly workspaceService: WorkspaceService) {}
 
+  @ApiOperation({ summary: 'Create a new workspace and assign creator as OWNER' })
   @Post()
-  @Roles(Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
-  async createWorkspace(@Req() req: any, @Body() createWorkspaceDto: CreateWorkspaceDto): Promise<string>{
-    createWorkspaceDto.ownerUserId = req.user.id;
-    return await this.workspaceService.createWorkspace(createWorkspaceDto);
+  async createWorkspace(
+    @CurrentUser('id') userId: number,
+    @Body() createWorkspaceDto: CreateWorkspaceDto,
+  ): Promise<WorkspaceWithRole> {
+    return await this.workspaceService.createWorkspace({
+      ...createWorkspaceDto,
+      ownerUserId: userId,
+    });
   }
 
+  @ApiOperation({ summary: 'List workspaces accessible to the authenticated user' })
   @Get()
-  @Roles(Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
-  async getAllWorkspaces(): Promise<Workspaces[]>{
-    return await this.workspaceService.getAllWorkspaces();
+  async getMyWorkspaces(@CurrentUser('id') userId: number): Promise<WorkspaceWithRole[]> {
+    return await this.workspaceService.getMyWorkpaces(userId);
   }
 
+  @ApiOperation({ summary: 'View details of a workspace the user belongs to' })
   @Get('/:id')
-  @Roles(Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
-  async getWorkspaceById(@Param('id') id: string): Promise<Workspaces | null>{
-    return await this.workspaceService.getWorkspaceById(id);
+  @UseGuards(WorkspaceRoleGuard)
+  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
+  async getWorkspaceById(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() req: { workspaceRole: Role },
+  ): Promise<WorkspaceWithRole> {
+    return await this.workspaceService.getWorkspaceByIdForUser(id, req.workspaceRole);
   }
 
+  @ApiOperation({ summary: 'Delete a workspace (workspace OWNER only)' })
   @Delete('/:id')
-  @Roles(Role.OWNER)
-  async deleteWorkspace(@Param('id') id: string): Promise<string>{
+  @UseGuards(WorkspaceRoleGuard)
+  @WorkspaceRoles(Role.OWNER)
+  async deleteWorkspace(@Param('id', ParseIntPipe) id: number): Promise<string> {
     return await this.workspaceService.deleteWorkspace(id);
   }
 
+  @ApiOperation({ summary: 'Update a workspace (workspace OWNER or ADMIN only)' })
   @Patch('/:id')
-  @Roles(Role.OWNER, Role.ADMIN)
-  async updateWorkspace(@Param('id') id: string,@Body() updateWorkspaceDto: UpdateWorkspaceDto): Promise<string>{
+  @UseGuards(WorkspaceRoleGuard)
+  @WorkspaceRoles(Role.OWNER, Role.ADMIN)
+  async updateWorkspace(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() updateWorkspaceDto: UpdateWorkspaceDto,
+  ): Promise<string> {
     return await this.workspaceService.updateWorkspace(id, updateWorkspaceDto);
   }
 }

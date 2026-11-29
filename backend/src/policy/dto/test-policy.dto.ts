@@ -1,19 +1,31 @@
-import { Type } from "class-transformer";
-import { IsArray, IsInt, IsObject, IsOptional, IsString } from "class-validator";
+import { Type } from 'class-transformer';
+import { IsArray, IsInt, IsOptional, IsString } from 'class-validator';
 
-export class TestPolicyDto{
-    @IsOptional()
-    @IsInt()
-    @Type()
-    versionId?:number;
-    @IsOptional()
-    @IsString()
-    eventType?:string;
-    @IsOptional()
-    @IsString()
-    integration?:string;
-    @IsOptional()
-    @IsArray()
-    @IsString({each:true})
-    sensitiveType?:string[];
+export class TestPolicyDto {
+  @IsOptional()
+  @IsInt()
+  @Type(() => Number)
+  versionId?: number;
+
+  @IsOptional()
+  @IsString()
+  eventType?: string;
+
+  @IsOptional()
+  @IsString()
+  integration?: string;
+
+  @IsOptional()
+  @IsString()
+  connector?: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  sensitiveType?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  sensitiveTypes?: string[];
 }

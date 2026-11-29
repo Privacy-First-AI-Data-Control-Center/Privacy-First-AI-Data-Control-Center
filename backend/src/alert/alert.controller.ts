@@ -1,8 +1,6 @@
 import { Body, Controller, Get, Param, ParseIntPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { AlertService } from './alert.service.js';
 import { JwtGuard } from '../auth/jwtGuard.guard.js';
-import { RolesGuard } from '../auth/roles/roles.guard.js';
-import { Roles } from '../auth/roles/roles.decorator.js';
 import { Role } from '../user/enum/role.js';
 import { Alerts } from './entities/alerts.entity.js';
 import { AlertHistories } from './entities/alert-histories.entity.js';
@@ -25,13 +23,13 @@ export class AlertController {
 
   
   @Get('/statistics')
-  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER)
+  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
   async getStatistics(@Param('workspaceId', ParseIntPipe) workspaceId: number, @Query() query: StatisticsQueryDto){
     return await this.alertService.getStatistics(workspaceId, query.from, query.to);
   }
 
  @Get()
- @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER)
+ @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
  @ApiQuery({ name: 'status', required: false, enum: AlertStatus })
 @ApiQuery({ name: 'severity', required: false, enum: AlertSeverity })
 async getAllAlerts(@Param('workspaceId') workspaceId: string, @Query('status') status: string, @Query('severity') severity: string): Promise<Alerts[]>{
@@ -45,7 +43,7 @@ async getAllAlerts(@Param('workspaceId') workspaceId: string, @Query('status') s
   }
 
   @Get('/:alertId')
-  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER)
+  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
   async getAlertById(@Param('workspaceId', ParseIntPipe) workspaceId: number, @Param('alertId', ParseIntPipe) alertId: number): Promise<Alerts>{
     return await this.alertService.getAlertById(workspaceId, alertId);
   }
@@ -93,7 +91,7 @@ alertId: number, @Body() updateAlertDto: UpdateAlertDto, @Req() req: any): Promi
   }
 
   @Get('/:alertId/history')
-  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER)
+  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
   async getAlertHistory(@Param('workspaceId', ParseIntPipe) workspaceId: number, @Param('alertId', ParseIntPipe) alertId: number): Promise<AlertHistories[]>{
     return await this.alertService.getAlertHistory(workspaceId, alertId);
   }

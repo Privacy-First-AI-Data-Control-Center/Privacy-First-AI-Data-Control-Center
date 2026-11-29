@@ -17,6 +17,6 @@ import { AuditLogsModule } from '../audit-logs/audit-logs.module.js';
   imports: [TypeOrmModule.forFeature([Alerts, AlertHistories, Users, Workspaces, WorkspaceMembers]), EmailModule,AuditLogsModule],
   controllers: [AlertController],
   providers: [AlertService, AlertNotificationService, WorkspaceRoleGuard],
-  exports: [AlertService]
+  exports: [AlertService, WorkspaceRoleGuard]
 })
 export class AlertModule {}
