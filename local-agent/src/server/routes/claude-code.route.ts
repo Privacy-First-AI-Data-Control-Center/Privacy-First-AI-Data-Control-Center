@@ -48,13 +48,16 @@ export async function registerClaudeCodeRoute(
         const parseResult = ClaudeCodeHookPayloadSchema.safeParse(request.body);
 
         if (!parseResult.success) {
+          const invalidFields = parseResult.error.issues.map(
+            (issue) => issue.path.join('.') || 'body',
+          );
           const details = parseResult.error.issues.map((issue) => ({
             field: issue.path.join('.') || 'body',
-            message: issue.message,
+            code: issue.code,
           }));
 
           request.log.warn(
-            { connector, validationIssues: details },
+            { requestId: request.id, connector, invalidFields },
             'Rejected invalid hook payload',
           );
 
@@ -66,27 +69,36 @@ export async function registerClaudeCodeRoute(
           });
         }
 
-        const evaluation = policyEngine?.evaluateHook(parseResult.data, connector);
+        const approvalIdHeader = request.headers['x-approval-id'];
+        const approvalId =
+          typeof approvalIdHeader === 'string' && approvalIdHeader.trim().length > 0
+            ? approvalIdHeader.trim()
+            : undefined;
+
+        const evaluation = policyEngine?.evaluateHook(parseResult.data, connector, {
+          approvalId,
+        });
         const receipt = await hookHandler.handleHookPayload(parseResult.data, connector, evaluation);
 
         if (evaluation && evaluation.decision === 'BLOCK') {
           const reason =
             evaluation.reason ?? 'Blocked by active workspace privacy policy.';
 
+          // Never log matchedValue, raw reason with user inputs, request.body, or tool_input
           request.log.warn(
             {
+              requestId: request.id,
               receiptId: receipt.receiptId,
               eventId: receipt.eventId,
               connector: receipt.connector,
               hookEventName: receipt.hookEventName,
               toolName: receipt.toolName,
+              decision: 'BLOCK',
               policyId: evaluation.policyId,
-              policyName: evaluation.policyName,
               ruleId: evaluation.ruleId,
-              matchedValue: evaluation.matchedValue,
-              reason,
+              reasonCode: evaluation.reasonCode,
             },
-            'BLOCKED AI tool call by active privacy policy',
+            'AI action denied by local policy',
           );
 
           return reply.code(200).send({
@@ -96,6 +108,7 @@ export async function registerClaudeCodeRoute(
             policyId: evaluation.policyId,
             policyName: evaluation.policyName,
             ruleId: evaluation.ruleId,
+            reasonCode: evaluation.reasonCode,
             reason,
             hookSpecificOutput: {
               hookEventName: 'PreToolUse',
@@ -105,15 +118,96 @@ export async function registerClaudeCodeRoute(
           });
         }
 
+        if (evaluation && evaluation.decision === 'REQUIRE_APPROVAL') {
+          const reason =
+            evaluation.reason ?? 'Action requires explicit approval before execution.';
+
+          request.log.warn(
+            {
+              requestId: request.id,
+              receiptId: receipt.receiptId,
+              eventId: receipt.eventId,
+              connector: receipt.connector,
+              hookEventName: receipt.hookEventName,
+              toolName: receipt.toolName,
+              decision: 'REQUIRE_APPROVAL',
+              policyId: evaluation.policyId,
+              ruleId: evaluation.ruleId,
+              reasonCode: evaluation.reasonCode,
+              approvalId: evaluation.approvalId,
+            },
+            'AI action denied pending explicit approval',
+          );
+
+          return reply.code(200).send({
+            ...receipt,
+            status: 'approval_required',
+            decision: 'require_approval',
+            policyId: evaluation.policyId,
+            policyName: evaluation.policyName,
+            ruleId: evaluation.ruleId,
+            reasonCode: evaluation.reasonCode,
+            approvalId: evaluation.approvalId,
+            actionFingerprint: evaluation.actionFingerprint,
+            reason,
+            hookSpecificOutput: {
+              hookEventName: 'PreToolUse',
+              permissionDecision: 'deny',
+              permissionDecisionReason: reason,
+            },
+          });
+        }
+
+        if (evaluation && evaluation.decision === 'REDACT') {
+          const reason =
+            evaluation.reason ?? 'Sensitive data sanitized locally before proceeding.';
+
+          request.log.info(
+            {
+              requestId: request.id,
+              receiptId: receipt.receiptId,
+              eventId: receipt.eventId,
+              connector: receipt.connector,
+              hookEventName: receipt.hookEventName,
+              toolName: receipt.toolName,
+              decision: 'REDACT',
+              policyId: evaluation.policyId,
+              ruleId: evaluation.ruleId,
+              reasonCode: evaluation.reasonCode,
+              redactedCount: evaluation.redactedCount ?? 0,
+            },
+            'AI tool input sanitized locally by redaction policy',
+          );
+
+          return reply.code(200).send({
+            ...receipt,
+            status: 'redacted',
+            decision: 'redact',
+            policyId: evaluation.policyId,
+            policyName: evaluation.policyName,
+            ruleId: evaluation.ruleId,
+            reasonCode: evaluation.reasonCode,
+            reason,
+            hookSpecificOutput: {
+              hookEventName: 'PreToolUse',
+              permissionDecision: 'allow',
+              updatedInput: evaluation.redactedToolInput,
+            },
+          });
+        }
+
         if (evaluation && evaluation.decision === 'WARN') {
           request.log.warn(
             {
+              requestId: request.id,
               receiptId: receipt.receiptId,
               eventId: receipt.eventId,
               connector: receipt.connector,
               toolName: receipt.toolName,
-              policyName: evaluation.policyName,
-              reason: evaluation.reason,
+              decision: 'WARN',
+              policyId: evaluation.policyId,
+              ruleId: evaluation.ruleId,
+              reasonCode: evaluation.reasonCode,
             },
             'Policy warning triggered for AI tool call',
           );
@@ -121,6 +215,7 @@ export async function registerClaudeCodeRoute(
 
         request.log.info(
           {
+            requestId: request.id,
             receiptId: receipt.receiptId,
             eventId: receipt.eventId,
             connector: receipt.connector,

@@ -1,6 +1,7 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-    import { InjectRepository } from '@nestjs/typeorm';
-    import { Repository } from 'typeorm';
+import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import type { AuthenticatedAgentContext } from '../agent/guards/agent-credential.guard.js';
     import { Events } from './entities/event.entity.js';
     import { EventTypes } from './entities/event-type.entity.js';
     import { EventSources } from './entities/event-source.entity.js';
@@ -78,74 +79,41 @@ import { AlertService } from '../alert/alert.service.js';
       ) {}
   
      
-      async processBatch(batchDto: AgentEventBatchDto) {
-        const { deviceId, sentAt, events, workspaceId: requestedWorkspaceId } = batchDto;
+      async processBatch(
+        batchDto: AgentEventBatchDto,
+        agentAuth: AuthenticatedAgentContext,
+        idempotencyKey?: string,
+      ) {
+        const { sentAt, events } = batchDto;
+        const deviceId = agentAuth.deviceName;
         let acceptedCount = 0;
         let duplicateCount = 0;
 
-        let device = await this.deviceRepo.findOne({
-          where: { deviceName: deviceId },
+        const workspace = await this.workspaceRepo.findOne({
+          where: { id: agentAuth.workspaceId, workspaceStatus: WorkspaceStatus.ACTIVE },
+        });
+        if (!workspace) {
+          throw new ForbiddenException('Authenticated workspace is not active');
+        }
+
+        const device = await this.deviceRepo.findOne({
+          where: { id: agentAuth.deviceId, workspace: { id: workspace.id } },
           relations: { workspace: true },
         });
-
-        let workspace: Workspaces | null = null;
-        if (requestedWorkspaceId !== undefined) {
-          workspace = await this.workspaceRepo.findOne({
-            where: { id: requestedWorkspaceId },
-          });
-        }
-        if (!workspace) {
-          workspace = device?.workspace ?? null;
-        }
-        if (!workspace) {
-          workspace = await this.workspaceRepo.findOne({
-            where: { workspaceStatus: WorkspaceStatus.ACTIVE },
-            order: { id: 'ASC' },
-          });
-        }
-        if (!workspace) {
-          workspace = await this.workspaceRepo.findOne({ order: { id: 'ASC' } });
-        } 
-  
-        if (!workspace) { 
-          throw new NotFoundException('No active workspace found to bind events to');
+        if (!device || device.deviceStatus === DeviceStatus.REVOKED) {
+          throw new ForbiddenException('Authenticated device is revoked or does not belong to workspace');
         }
 
-        if (!device) {
-          device = this.deviceRepo.create({
-            workspace,
-            deviceName: deviceId,
-            hostName: deviceId,
-            platform: process.platform,
-            osVersion: 'local-agent',
-            deviceStatus: DeviceStatus.ACTIVE,
-            lastSeenAt: new Date(),
-          });
-          device = await this.deviceRepo.save(device);
-        } else {
-          if (requestedWorkspaceId !== undefined && device.workspace?.id !== workspace.id) {
-            device.workspace = workspace;
-          }
-          device.lastSeenAt = new Date();
-          await this.deviceRepo.save(device);
-        }
+        device.lastSeenAt = new Date();
+        await this.deviceRepo.save(device);
 
-        const installationId = `agent-${deviceId}`;
-        let agentInstall = await this.agentInstallationRepo.findOne({
-          where: { installationId },
+        const agentInstall = await this.agentInstallationRepo.findOne({
+          where: {
+            installationId: agentAuth.installationId,
+            device: { id: device.id },
+          },
         });
-        if (!agentInstall) {
-          agentInstall = this.agentInstallationRepo.create({
-            device,
-            installationId,
-            agentVersion: '1.0.0',
-            agentStatus: AgentStatus.ACTIVE,
-            lastHeartbeatAt: new Date(),
-          });
-          await this.agentInstallationRepo.save(agentInstall);
-        } else {
-          agentInstall.device = device;
-          agentInstall.agentStatus = AgentStatus.ACTIVE;
+        if (agentInstall && agentInstall.agentStatus !== AgentStatus.REVOKED) {
           agentInstall.lastHeartbeatAt = new Date();
           await this.agentInstallationRepo.save(agentInstall);
         }
@@ -265,7 +233,12 @@ import { AlertService } from '../alert/alert.service.js';
           const meta = item.metadata as Record<string, unknown> | undefined;
           const policyDecisionStr =
             typeof meta?.policyDecision === 'string' ? meta.policyDecision.toUpperCase() : null;
-          if (policyDecisionStr === 'BLOCK' || policyDecisionStr === 'WARN') {
+          if (
+            policyDecisionStr === 'BLOCK' ||
+            policyDecisionStr === 'WARN' ||
+            policyDecisionStr === 'REQUIRE_APPROVAL' ||
+            policyDecisionStr === 'REDACT'
+          ) {
             let policyVersion: PolicyVersions | null = null;
             const pvId = Number(meta?.policyVersionId);
             const pId = Number(meta?.policyId);
@@ -280,17 +253,35 @@ import { AlertService } from '../alert/alert.service.js';
               });
             }
 
+            const safeReasonCode =
+              typeof meta?.reasonCode === 'string' && meta.reasonCode
+                ? meta.reasonCode
+                : `POLICY_${policyDecisionStr}`;
+            const safePathClass =
+              typeof meta?.pathClass === 'string' && meta.pathClass
+                ? meta.pathClass
+                : 'UNSPECIFIED';
+            const policyTitle =
+              typeof meta?.policyName === 'string' && meta.policyName
+                ? meta.policyName
+                : 'Workspace Privacy Policy';
+
             if (policyVersion) {
+              const mappedEffect =
+                policyDecisionStr === 'BLOCK'
+                  ? RuleEffect.BLOCK
+                  : policyDecisionStr === 'REQUIRE_APPROVAL'
+                    ? RuleEffect.REQUIRE_APPROVAL
+                    : policyDecisionStr === 'REDACT'
+                      ? RuleEffect.REDACT
+                      : RuleEffect.WARN;
+
               const savedDecision = await this.policyDecisionRepo.save(
                 this.policyDecisionRepo.create({
                   event: savedEvent,
                   policyVersion,
-                  decision:
-                    policyDecisionStr === 'BLOCK' ? RuleEffect.BLOCK : RuleEffect.WARN,
-                  reason:
-                    typeof meta?.policyReason === 'string' && meta.policyReason
-                      ? meta.policyReason
-                      : `Matched active policy (${policyDecisionStr})`,
+                  decision: mappedEffect,
+                  reason: safeReasonCode,
                   evaluationStatus: EvaluationStatus.SUCCESS,
                   evaluationLatencyMs:
                     typeof meta?.evaluationLatencyMs === 'number'
@@ -303,15 +294,18 @@ import { AlertService } from '../alert/alert.service.js';
                 this.enforcementActionRepo.create({
                   policyDecision: savedDecision,
                   actionType:
-                    policyDecisionStr === 'BLOCK'
+                    policyDecisionStr === 'BLOCK' || policyDecisionStr === 'REQUIRE_APPROVAL'
                       ? EnforcementActionType.BLOCK
-                      : EnforcementActionType.WARN,
+                      : policyDecisionStr === 'REDACT'
+                        ? EnforcementActionType.REDACT
+                        : EnforcementActionType.WARN,
                   outcome: EnforcementOutcome.SUCCESS,
                   evidence: {
                     policyId: meta?.policyId ?? null,
-                    policyName: meta?.policyName ?? null,
+                    policyName: policyTitle,
                     ruleId: meta?.ruleId ?? null,
-                    matchedValue: meta?.matchedValue ?? null,
+                    reasonCode: safeReasonCode,
+                    pathClass: safePathClass,
                     deviceId,
                     connector: item.source.integration ?? 'claude-code',
                   },
@@ -320,20 +314,9 @@ import { AlertService } from '../alert/alert.service.js';
               );
             }
 
-            // Auto-create RiskFinding, SensitiveData Finding, and Alert so Dashboard shows real-time violations
-            const isBlock = policyDecisionStr === 'BLOCK';
-            const reasonText =
-              typeof meta?.policyReason === 'string' && meta.policyReason
-                ? meta.policyReason
-                : `Policy violation (${policyDecisionStr})`;
-            const matchedVal =
-              typeof meta?.matchedValue === 'string' && meta.matchedValue
-                ? meta.matchedValue
-                : item.summary;
-            const policyTitle =
-              typeof meta?.policyName === 'string' && meta.policyName
-                ? meta.policyName
-                : 'Workspace Privacy Policy';
+            // Auto-create RiskFinding, SensitiveData Finding, and Alert using strictly allowlisted fields
+            const isHighSeverity =
+              policyDecisionStr === 'BLOCK' || policyDecisionStr === 'REQUIRE_APPROVAL';
 
             let riskRule = await this.riskRuleRepo.findOne({
               where: {
@@ -358,9 +341,9 @@ import { AlertService } from '../alert/alert.service.js';
               this.riskFindingRepo.create({
                 event: savedEvent,
                 riskRule,
-                riskScore: isBlock ? 90 : 50,
-                severity: isBlock ? RiskSeverity.HIGH : RiskSeverity.MEDIUM,
-                explanation: `${policyTitle}: ${reasonText} (${matchedVal})`,
+                riskScore: isHighSeverity ? 90 : 50,
+                severity: isHighSeverity ? RiskSeverity.HIGH : RiskSeverity.MEDIUM,
+                explanation: `${policyTitle}: ${safeReasonCode} (${safePathClass})`,
               }),
             );
 
@@ -371,10 +354,10 @@ import { AlertService } from '../alert/alert.service.js';
               sensitiveType = await this.sensitiveDataTypeRepo.save(
                 this.sensitiveDataTypeRepo.create({
                   code: 'ENV_SECRET_FILE',
-                  name: 'Environment & Secret File',
+                  name: 'Protected Secret Resource',
                   detectorKing: 'POLICY_RULE',
                   severity: Severity.HIGH,
-                  description: 'Detected access attempt to protected .env or credential files',
+                  description: 'Detected access attempt to a protected sensitive resource class',
                 }),
               );
             }
@@ -383,10 +366,10 @@ import { AlertService } from '../alert/alert.service.js';
               this.findingRepo.create({
                 event: savedEvent,
                 sensetiveDataType: sensitiveType,
-                locationReference: matchedVal.slice(0, 250),
+                locationReference: safePathClass,
                 confidence: 100,
                 matchCount: 1,
-                maskedEvidence: `[BLOCKED] ${matchedVal}`.slice(0, 250),
+                maskedEvidence: `[${policyDecisionStr}] ${safeReasonCode} (${safePathClass})`.slice(0, 250),
                 status: FindingStatus.OPEN,
                 recemmendation: 'Review AI agent access attempt and rotate secrets if exposed.',
                 DetectedAt: new Date(item.occurredAt),
@@ -396,24 +379,28 @@ import { AlertService } from '../alert/alert.service.js';
             await this.alertService.createAlert(workspace.id, {
               riskFindingId: savedRiskFinding.id,
               alertType: AlertType.POLICY_VIOLATION,
-              title: `[${policyDecisionStr}] ${policyTitle}: ${matchedVal}`.slice(0, 200),
-              severity: isBlock ? AlertSeverity.HIGH : AlertSeverity.MEDIUM
+              title: `[${policyDecisionStr}] ${policyTitle}: ${safeReasonCode}`.slice(0, 200),
+              severity: isHighSeverity ? AlertSeverity.HIGH : AlertSeverity.MEDIUM,
             });
           }
 
-          acceptedCount++;                                                                                                                                                                 
-        }                                                                                                                                                                                  
-                                                                                                                                                                                           
-        this.logger.log(`Ingested batch from ${deviceId}: ${acceptedCount} accepted, ${duplicateCount} duplicate`);                                                                        
-                                                                                                                                                                                           
-        return {                                                                                                                                                                           
-          success: true,                                                                                                                                                                   
-          deviceId,                                                                                                                                                                        
-          acceptedCount,                                                                                                                                                                   
-          duplicateCount,                                                                                                                                                                  
-          totalReceived: events.length,                                                                                                                                                    
-          sentAt,                                                                                                                                                                          
-          processedAt: new Date().toISOString(),                                                                                                                                           
+          acceptedCount++;
+        }
+
+        this.logger.log(
+          `Ingested batch for workspace=${workspace.id} device=${device.id} idempotencyKey=${idempotencyKey ?? 'none'}: ${acceptedCount} accepted, ${duplicateCount} duplicate`,
+        );
+
+        return {
+          success: true,
+          deviceId,
+          workspaceId: workspace.id,
+          idempotencyKey: idempotencyKey ?? null,
+          acceptedCount,
+          duplicateCount,
+          totalReceived: events.length,
+          sentAt,
+          processedAt: new Date().toISOString(),
         };                                                                                                                                                                                 
       }                                                                                                                                                                                    
                                                                                                                                                                                            
@@ -461,49 +448,46 @@ import { AlertService } from '../alert/alert.service.js';
       }                                                                                                                                                                                    
                                                                                                                                                                                            
                                                                                                                                                                                       
-      async findOne(eventId: string) {                                                                                                                                                     
-        const event = await this.eventRepo.findOne({                                                                                                                                       
-          where: { eventId },                                                                                                                                                              
-          relations: {eventType:true, eventSource:true, attributes:true},                                                                                                                           
-        });                                                                                                                                                                                
-        if (!event) {                                                                                                                                                                      
-          throw new NotFoundException(`Event with ID ${eventId} not found`);                                                                                                               
-        }                                                                                                                                                                                  
-        return event;                                                                                                                                                                      
-      } 
-
-      async getEventAttributes (eventId : string ){
-        const event =await this.eventRepo.findOne({
-          where :{eventId} ,
-          relations :{attributes:true}
-
-        })
-        if(!event)
-        {
-          throw new NotFoundException(`Event ID : ${eventId} not found `)
+      async findOne(workspaceId: number, eventId: string) {
+        const event = await this.eventRepo.findOne({
+          where: { eventId, workspace: { id: workspaceId } },
+          relations: { eventType: true, eventSource: true, attributes: true },
+        });
+        if (!event) {
+          throw new NotFoundException(`Event with ID ${eventId} not found in workspace ${workspaceId}`);
         }
-       return event.attributes ;
+        return event;
       }
-     async getEventTimeline(eventId :string){
 
-      const event = await this.eventRepo.findOne({where : {eventId}})
-       if(!event)
-        {
-          throw new NotFoundException(`Event ID : ${eventId} not found `)
+      async getEventAttributes(workspaceId: number, eventId: string) {
+        const event = await this.eventRepo.findOne({
+          where: { eventId, workspace: { id: workspaceId } },
+          relations: { attributes: true },
+        });
+        if (!event) {
+          throw new NotFoundException(`Event ID : ${eventId} not found in workspace ${workspaceId}`);
+        }
+        return event.attributes;
+      }
+
+      async getEventTimeline(workspaceId: number, eventId: string) {
+        const event = await this.eventRepo.findOne({
+          where: { eventId, workspace: { id: workspaceId } },
+        });
+        if (!event) {
+          throw new NotFoundException(`Event ID : ${eventId} not found in workspace ${workspaceId}`);
         }
 
         const latencyMs = Math.max(0, event.receivedAt.getTime() - event.occurredAt.getTime());
 
-        return({
-          eventId :event.eventId ,
-         occuredAt : event.occurredAt ,
-         receivedAt :event.receivedAt  ,
-         latencyMs ,
-         schemaVersion: event.schemaVersion,
-        })
-
-
-     }
+        return {
+          eventId: event.eventId,
+          occuredAt: event.occurredAt,
+          receivedAt: event.receivedAt,
+          latencyMs,
+          schemaVersion: event.schemaVersion,
+        };
+      }
 
      async getStatistics (workspaceId :number ,from ?:string ,to? :string){
       const db = await this.eventRepo

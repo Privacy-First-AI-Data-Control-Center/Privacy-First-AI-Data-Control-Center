@@ -1,7 +1,16 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { randomBytes } from 'node:crypto';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { IsNull, Repository } from 'typeorm';
 import { AgentInstallations } from './entity/agent-installations.js';
-import { Repository } from 'typeorm';
+import { AgentCredentials } from './entity/agent-credentials.entity.js';
+import { EnrollmentCodes } from './entity/enrollment-codes.entity.js';
 import { CreateAgentInstallationDto } from './dto/create-agent-installation.dto.js';
 import { CompleteEnrollmentDto } from './dto/complete-enrollment.dto.js';
 import { AgentHeartbeatDto } from './dto/agent-heartbeat.dto.js';
@@ -15,12 +24,24 @@ import { PolicyStatus } from '../policy/enums/policy-status.enum.js';
 import { AgentStatus } from './enum/agent-status.js';
 import { Devices } from '../device/entity/devices.js';
 import { DeviceStatus } from '../device/enum/device-status.js';
+import {
+  type AuthenticatedAgentContext,
+  hashAgentSecret,
+} from './guards/agent-credential.guard.js';
+
+const ENROLLMENT_CODE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const AGENT_CREDENTIAL_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
+const POLICY_SNAPSHOT_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 @Injectable()
 export class AgentService {
   constructor(
     @InjectRepository(AgentInstallations)
     private readonly agentInstallationRepo: Repository<AgentInstallations>,
+    @InjectRepository(AgentCredentials)
+    private readonly agentCredentialRepo: Repository<AgentCredentials>,
+    @InjectRepository(EnrollmentCodes)
+    private readonly enrollmentCodeRepo: Repository<EnrollmentCodes>,
     @InjectRepository(Integrations)
     private readonly integrationRepo: Repository<Integrations>,
     @InjectRepository(Policies)
@@ -36,15 +57,15 @@ export class AgentService {
     return this.agentInstallationRepo.find({
       where: {
         device: {
-          id: parseInt(deviceId),
+          id: parseInt(deviceId, 10),
         },
       },
     });
   }
 
-  async enrollAgent(createAgentInstallationDto: CreateAgentInstallationDto): Promise<any> {
+  async enrollAgent(createAgentInstallationDto: CreateAgentInstallationDto): Promise<string> {
     try {
-      const agentInfo = await this.agentInstallationRepo.create({
+      const agentInfo = this.agentInstallationRepo.create({
         ...createAgentInstallationDto,
         device: { id: createAgentInstallationDto.deviceId },
       });
@@ -53,34 +74,104 @@ export class AgentService {
 
       if (agent != null) {
         return 'Agent enrolled successfully';
-      } else {
-        return 'Failed to enroll agent';
       }
+      return 'Failed to enroll agent';
     } catch {
-      throw new BadRequestException('Failed to add member');
+      throw new BadRequestException('Failed to enroll agent installation');
     }
   }
 
-
-
-  async completeEnrollment(dto: CompleteEnrollmentDto) {
+  /**
+   * Issues a short-lived, one-time enrollment code bound to a specific workspace and device.
+   * Only the SHA-256 hash is persisted; raw token is returned once to the authorized admin.
+   */
+  async issueEnrollmentCode(
+    workspaceId: number,
+    deviceId: number,
+    createdByUserId?: number,
+  ) {
     const device = await this.deviceRepo.findOne({
-      where: { id: dto.deviceId },
+      where: { id: deviceId, workspace: { id: workspaceId } },
+      relations: { workspace: true },
     });
 
     if (!device) {
-      throw new NotFoundException(`Device with ID ${dto.deviceId} not found`);
+      throw new NotFoundException(
+        `Device with ID ${deviceId} not found in workspace ${workspaceId}`,
+      );
     }
 
+    if (device.deviceStatus === DeviceStatus.REVOKED) {
+      throw new ForbiddenException('Cannot issue enrollment code for a revoked device');
+    }
+
+    const rawCode = `pfai_enroll_${randomBytes(32).toString('hex')}`;
+    const codeHash = hashAgentSecret(rawCode);
+    const expiresAt = new Date(Date.now() + ENROLLMENT_CODE_TTL_MS);
+
+    const record = this.enrollmentCodeRepo.create({
+      device,
+      workspace: device.workspace,
+      codeHash,
+      expiresAt,
+      consumedAt: null,
+      createdByUserId: createdByUserId ?? null,
+    });
+    await this.enrollmentCodeRepo.save(record);
+
+    return {
+      enrollmentToken: rawCode,
+      deviceId: device.id,
+      workspaceId: device.workspace.id,
+      expiresAt: expiresAt.toISOString(),
+    };
+  }
+
+  /**
+   * Exchanges a verified one-time enrollment code for a device- and workspace-scoped credential.
+   */
+  async completeEnrollment(dto: CompleteEnrollmentDto) {
+    const codeHash = hashAgentSecret(dto.enrollmentToken);
+    const enrollment = await this.enrollmentCodeRepo.findOne({
+      where: { codeHash },
+      relations: { device: true, workspace: true },
+    });
+
+    if (!enrollment) {
+      throw new UnauthorizedException('Invalid enrollment code');
+    }
+    if (enrollment.consumedAt !== null) {
+      throw new UnauthorizedException('Enrollment code has already been consumed');
+    }
+    if (enrollment.expiresAt.getTime() <= Date.now()) {
+      throw new UnauthorizedException('Enrollment code has expired');
+    }
+
+    const device = enrollment.device;
+    const workspace = enrollment.workspace;
+    if (!device || !workspace) {
+      throw new UnauthorizedException('Enrollment code is missing device or workspace binding');
+    }
+    if (dto.deviceId !== undefined && dto.deviceId !== device.id) {
+      throw new ForbiddenException('Enrollment code is not valid for the requested device');
+    }
     if (device.deviceStatus === DeviceStatus.REVOKED) {
       throw new ForbiddenException('Cannot complete enrollment for a revoked device');
     }
 
+    // Consume one-time code atomically before issuing device credential
+    enrollment.consumedAt = new Date();
+    await this.enrollmentCodeRepo.save(enrollment);
+
     let agent = await this.agentInstallationRepo.findOne({
       where: { installationId: dto.installationId },
+      relations: { device: true },
     });
 
     if (agent) {
+      if (agent.device && agent.device.id !== device.id) {
+        throw new ForbiddenException('Installation ID is already bound to another device');
+      }
       agent.agentVersion = dto.agentVersion;
       agent.agentStatus = AgentStatus.ACTIVE;
       agent.lastHeartbeatAt = new Date();
@@ -90,7 +181,7 @@ export class AgentService {
         installationId: dto.installationId,
         agentVersion: dto.agentVersion,
         agentStatus: AgentStatus.ACTIVE,
-        device: { id: dto.deviceId } as Devices,
+        device,
         installedAt: new Date(),
         lastHeartbeatAt: new Date(),
       });
@@ -101,27 +192,93 @@ export class AgentService {
     device.deviceStatus = DeviceStatus.ACTIVE;
     if (dto.platform) device.platform = dto.platform;
     if (dto.osVersion) device.osVersion = dto.osVersion;
-    if (dto.hostName) device.hostName = dto.hostName;
+    if (dto.hostName ?? dto.hostnameHash) {
+      device.hostName = dto.hostName ?? dto.hostnameHash!;
+    }
     await this.deviceRepo.save(device);
+
+    const rawCredential = `pfai_dev_${randomBytes(32).toString('hex')}`;
+    const expiresAt = new Date(Date.now() + AGENT_CREDENTIAL_TTL_MS);
+
+    await this.agentCredentialRepo.save(
+      this.agentCredentialRepo.create({
+        agentInstallation: agent,
+        device,
+        workspace,
+        tokenHash: hashAgentSecret(rawCredential),
+        tokenPrefix: rawCredential.slice(0, 16),
+        expiresAt,
+        revokedAt: null,
+        lastUsedAt: null,
+      }),
+    );
 
     return {
       success: true,
       message: 'Agent enrollment completed successfully',
       installationId: agent.installationId,
       agentStatus: agent.agentStatus,
-      deviceId: device.id,
+      deviceId: String(device.id),
+      workspaceId: workspace.id,
+      agentCredential: rawCredential,
+      expiresAt: expiresAt.toISOString(),
       enrolledAt: agent.installedAt,
     };
   }
 
-  async recordHeartbeat(dto: AgentHeartbeatDto) {
+  /**
+   * Rotates an active device-scoped credential, revoking the previous token immediately.
+   */
+  async rotateAgentCredential(agentAuth: AuthenticatedAgentContext) {
+    const existing = await this.agentCredentialRepo.findOne({
+      where: { id: agentAuth.credentialId },
+      relations: { device: true, workspace: true, agentInstallation: true },
+    });
+
+    if (!existing || existing.revokedAt !== null) {
+      throw new UnauthorizedException('Active credential not found for rotation');
+    }
+
+    existing.revokedAt = new Date();
+    await this.agentCredentialRepo.save(existing);
+
+    const rawCredential = `pfai_dev_${randomBytes(32).toString('hex')}`;
+    const expiresAt = new Date(Date.now() + AGENT_CREDENTIAL_TTL_MS);
+
+    await this.agentCredentialRepo.save(
+      this.agentCredentialRepo.create({
+        agentInstallation: existing.agentInstallation,
+        device: existing.device,
+        workspace: existing.workspace,
+        tokenHash: hashAgentSecret(rawCredential),
+        tokenPrefix: rawCredential.slice(0, 16),
+        expiresAt,
+        revokedAt: null,
+        lastUsedAt: null,
+      }),
+    );
+
+    return {
+      success: true,
+      deviceId: String(existing.device.id),
+      workspaceId: existing.workspace.id,
+      agentCredential: rawCredential,
+      expiresAt: expiresAt.toISOString(),
+    };
+  }
+
+  async recordHeartbeat(
+    dto: AgentHeartbeatDto,
+    agentAuth: AuthenticatedAgentContext,
+  ) {
+    const installationId = agentAuth.installationId;
     const agent = await this.agentInstallationRepo.findOne({
-      where: { installationId: dto.installationId },
+      where: { installationId, device: { id: agentAuth.deviceId } },
       relations: { device: true },
     });
 
     if (!agent) {
-      throw new NotFoundException(`Agent installation with ID ${dto.installationId} not found`);
+      throw new NotFoundException(`Agent installation with ID ${installationId} not found`);
     }
 
     if (agent.agentStatus === AgentStatus.REVOKED || agent.device?.deviceStatus === DeviceStatus.REVOKED) {
@@ -155,24 +312,18 @@ export class AgentService {
     };
   }
 
-  async getAgentConfig(deviceId?: number, installationId?: string) {
-    let device: Devices | null = null;
-    if (deviceId) {
-      device = await this.deviceRepo.findOne({ where: { id: deviceId } });
-    } else if (installationId) {
-      const agent = await this.agentInstallationRepo.findOne({
-        where: { installationId },
-        relations: { device: true },
-      });
-      device = agent?.device ?? null;
-    }
+  async getAgentConfig(agentAuth: AuthenticatedAgentContext) {
+    const device = await this.deviceRepo.findOne({
+      where: { id: agentAuth.deviceId, workspace: { id: agentAuth.workspaceId } },
+    });
 
     return {
       syncedAt: new Date().toISOString(),
-      deviceId: device?.id ?? deviceId ?? null,
-      deviceName: device?.deviceName ?? null,
+      workspaceId: agentAuth.workspaceId,
+      deviceId: device?.id ?? agentAuth.deviceId,
+      deviceName: device?.deviceName ?? agentAuth.deviceName,
       deviceStatus: device?.deviceStatus ?? null,
-      installationId: installationId ?? null,
+      installationId: agentAuth.installationId,
       polling: {
         heartbeatIntervalSeconds: 30,
         policySyncIntervalSeconds: 60,
@@ -181,7 +332,7 @@ export class AgentService {
       telemetry: {
         batchSize: 50,
         flushIntervalSeconds: 5,
-        maxQueueSize: 1000,
+        maxQueueSize: 5000,
       },
       redaction: {
         enabled: true,
@@ -194,18 +345,27 @@ export class AgentService {
         policies: '/api/v1/agent/policies/active',
         eventsBatch: '/api/v1/agent/events/batch',
         enforcementResults: '/api/v1/agent/enforcement-results',
+        rotateCredential: '/api/v1/agent/credentials/rotate',
       },
     };
   }
 
-  async recordDiagnostics(dto: AgentDiagnosticsDto) {
+  async recordDiagnostics(
+    dto: AgentDiagnosticsDto,
+    agentAuth: AuthenticatedAgentContext,
+  ) {
     const agent = await this.agentInstallationRepo.findOne({
-      where: { installationId: dto.installationId },
+      where: {
+        installationId: agentAuth.installationId,
+        device: { id: agentAuth.deviceId },
+      },
       relations: { device: true },
     });
 
     if (!agent) {
-      throw new NotFoundException(`Agent installation with ID ${dto.installationId} not found`);
+      throw new NotFoundException(
+        `Agent installation with ID ${agentAuth.installationId} not found`,
+      );
     }
 
     agent.lastHeartbeatAt = new Date();
@@ -225,9 +385,7 @@ export class AgentService {
     };
   }
 
- 
-
-  async getAgentConnectorsConfig(workspaceId?: number, deviceId?: string) {
+  async getAgentConnectorsConfig(agentAuth: AuthenticatedAgentContext) {
     const connectorTypes = await this.connectorsService.findAll();
 
     const supportedConnectors = await Promise.all(
@@ -247,8 +405,8 @@ export class AgentService {
     const activeIntegrations = await this.integrationRepo.find({
       where: {
         status: IntegrationStatus.ACTIVE,
-        ...(workspaceId !== undefined ? { workspace: { id: workspaceId } } : {}),
-        ...(deviceId !== undefined ? { deviceId } : {}),
+        workspace: { id: agentAuth.workspaceId },
+        deviceId: agentAuth.deviceName,
       },
       relations: {
         connectorType: true,
@@ -259,16 +417,17 @@ export class AgentService {
 
     return {
       syncedAt: new Date().toISOString(),
+      workspaceId: agentAuth.workspaceId,
       supportedConnectors,
       configuredIntegrations: activeIntegrations,
     };
   }
 
-  async getActivePolicies(workspaceId?: number) {
+  async getActivePolicies(workspaceId: number, deviceId?: string) {
     const activePolicies = await this.policyRepo.find({
       where: {
         status: PolicyStatus.ACTIVE,
-        ...(workspaceId !== undefined ? { workspace: { id: workspaceId } } : {}),
+        workspace: { id: workspaceId },
       },
       relations: {
         workspace: true,
@@ -306,8 +465,21 @@ export class AgentService {
       }),
     );
 
+    const issuedAt = new Date();
+    const expiresAt = new Date(issuedAt.getTime() + POLICY_SNAPSHOT_TTL_MS);
+    const maxVersion = policiesWithRules.reduce(
+      (max, p) => Math.max(max, p.versionNumber ?? 0),
+      0,
+    );
+
     return {
-      syncedAt: new Date().toISOString(),
+      schemaVersion: 1,
+      workspaceId,
+      deviceId: deviceId ?? null,
+      version: `v${maxVersion}`,
+      issuedAt: issuedAt.toISOString(),
+      expiresAt: expiresAt.toISOString(),
+      syncedAt: issuedAt.toISOString(),
       total: policiesWithRules.length,
       policies: policiesWithRules,
     };
@@ -317,6 +489,10 @@ export class AgentService {
     await this.agentInstallationRepo.update(
       { device: { id: deviceId } },
       { agentStatus: AgentStatus.REVOKED },
+    );
+    await this.agentCredentialRepo.update(
+      { device: { id: deviceId }, revokedAt: IsNull() },
+      { revokedAt: new Date() },
     );
   }
 }

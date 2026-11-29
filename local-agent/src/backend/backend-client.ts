@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { NormalizedAgentEvent } from '../events/event.schema.js';
 import type { QueueService } from '../queue/queue.service.js';
 import { AgentAuthService } from './agent-auth.service.js';
@@ -224,11 +225,15 @@ export class BackendClient {
    */
   public async submitEventsBatch(
     events: readonly NormalizedAgentEvent[],
+    idempotencyKey = randomUUID(),
   ): Promise<BackendApiResponse<Record<string, unknown>>> {
     return this.request<Record<string, unknown>>({
       method: 'POST',
       path: AGENT_API_PATHS.EVENTS_BATCH,
       requiresAgentCredential: true,
+      extraHeaders: {
+        'Idempotency-Key': idempotencyKey,
+      },
       body: {
         deviceId: this.agentAuth.getDeviceId(),
         ...(this.workspaceId !== undefined ? { workspaceId: this.workspaceId } : {}),
@@ -321,10 +326,12 @@ export class BackendClient {
     method: 'GET' | 'POST';
     path: string;
     requiresAgentCredential: boolean;
+    extraHeaders?: Record<string, string>;
     body?: unknown;
   }): Promise<BackendApiResponse<T>> {
     const headers: Record<string, string> = {
       Accept: 'application/json',
+      ...(params.extraHeaders ?? {}),
     };
 
     if (params.requiresAgentCredential) {

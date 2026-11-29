@@ -51,10 +51,16 @@ describe('Stage 3: Claude Code Connector & Event Mapper', () => {
     expect(event.metadata).toMatchObject({
       tool: 'Bash',
       phase: 'completed',
-      command: 'npm run build',
-      workingDirectory: '/home/shohag-rana/app',
+      operation: 'execute',
+      commandRiskLevel: 'normal',
       outcome: 'success',
+      errorCode: 'NONE',
     });
+    expect(event.metadata).not.toHaveProperty('command');
+    expect(event.metadata).not.toHaveProperty('description');
+    expect(event.metadata).not.toHaveProperty('workingDirectory');
+    expect(JSON.stringify(event)).not.toContain('npm run build');
+    expect(JSON.stringify(event)).not.toContain('/home/shohag-rana/app');
   });
 
   it('elevates severity to high for destructive Bash commands (e.g. rm -rf or sudo)', () => {
@@ -88,20 +94,22 @@ describe('Stage 3: Claude Code Connector & Event Mapper', () => {
 
     expect(event.eventType).toBe('file.write');
     expect(event.category).toBe('file_access');
-    expect(event.severity).toBe('high'); // .env is flagged as a sensitive path
+    expect(event.severity).toBe('high');
     expect(event.metadata).toMatchObject({
       tool: 'Write',
       operation: 'write',
-      filePath: '/home/shohag-rana/app/.env',
+      pathClass: 'ENV_FILE',
       isSensitivePath: true,
       contentByteLength: Buffer.byteLength(secretFileContent, 'utf8'),
       fileContentCaptured: false,
     });
-    // Ensure raw file content is NEVER copied into metadata
+    expect(event.metadata).not.toHaveProperty('filePath');
+    // Ensure neither raw file content nor raw file path is copied into metadata or summary
     expect(JSON.stringify(event)).not.toContain(secretFileContent);
+    expect(JSON.stringify(event)).not.toContain('/home/shohag-rana/app');
   });
 
-  it('maps Read and Grep tools to file.read and file.search', () => {
+  it('maps Read and Grep tools to file.read and file.search using allowlisted path classes', () => {
     const readEvent = mapper.mapHookToEvent({
       hook_event_name: 'PostToolUse',
       tool_name: 'Read',
@@ -115,10 +123,12 @@ describe('Stage 3: Claude Code Connector & Event Mapper', () => {
     expect(readEvent.eventType).toBe('file.read');
     expect(readEvent.severity).toBe('info');
     expect(readEvent.metadata).toMatchObject({
-      filePath: '/workspace/src/main.ts',
+      pathClass: 'SOURCE_FILE',
       isSensitivePath: false,
       fileContentCaptured: false,
     });
+    expect(readEvent.metadata).not.toHaveProperty('filePath');
+    expect(JSON.stringify(readEvent)).not.toContain('/workspace/src/main.ts');
 
     const grepEvent = mapper.mapHookToEvent({
       hook_event_name: 'PostToolUse',
@@ -132,17 +142,21 @@ describe('Stage 3: Claude Code Connector & Event Mapper', () => {
     expect(grepEvent.eventType).toBe('file.search');
     expect(grepEvent.metadata).toMatchObject({
       tool: 'Grep',
-      targetPath: '/workspace/src',
-      pattern: 'PASSWORD',
+      operation: 'search',
+      pathClass: 'OTHER_FILE',
+      isSensitivePath: false,
     });
+    expect(grepEvent.metadata).not.toHaveProperty('targetPath');
+    expect(grepEvent.metadata).not.toHaveProperty('pattern');
+    expect(JSON.stringify(grepEvent)).not.toContain('PASSWORD');
   });
 
-  it('maps WebFetch tool to network.request', () => {
+  it('maps WebFetch tool to network.request with hostCategory instead of raw URL', () => {
     const webEvent = mapper.mapHookToEvent({
       hook_event_name: 'PostToolUse',
       tool_name: 'WebFetch',
       tool_input: {
-        url: 'https://docs.anthropic.com/en/docs/claude-code/hooks',
+        url: 'https://docs.anthropic.com/en/docs/claude-code/hooks?secret=123',
       },
     });
 
@@ -150,8 +164,12 @@ describe('Stage 3: Claude Code Connector & Event Mapper', () => {
     expect(webEvent.category).toBe('network_access');
     expect(webEvent.metadata).toMatchObject({
       tool: 'WebFetch',
-      url: 'https://docs.anthropic.com/en/docs/claude-code/hooks',
+      operation: 'network',
+      hostCategory: 'PUBLIC_DOCS',
       payloadContentCaptured: false,
     });
+    expect(webEvent.metadata).not.toHaveProperty('url');
+    expect(JSON.stringify(webEvent)).not.toContain('anthropic.com');
+    expect(JSON.stringify(webEvent)).not.toContain('secret=123');
   });
 });

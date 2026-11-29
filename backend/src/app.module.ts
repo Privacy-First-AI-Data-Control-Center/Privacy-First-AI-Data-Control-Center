@@ -3,8 +3,9 @@ import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { RequestLoggerMiddleware } from './common/middleware/request-logger.middleware.js';
 import { UserModule } from './user/user.module.js';
-import { ConfigModule} from '@nestjs/config'
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { AddAgentCredentialsAndEnrollmentCodes1764280000000 } from './database/migrations/1764280000000-AddAgentCredentialsAndEnrollmentCodes.js';
 import { AuthModule } from './auth/auth.module.js';
 import { EmailModule } from './email/email.module.js';
 import { WorkspaceModule } from './workspace/workspace.module.js';
@@ -37,11 +38,21 @@ import { MonitoringSearchModule } from './monitoring-search/monitoring-search.mo
   imports: [ConfigModule.forRoot({
     isGlobal: true,
     envFilePath: '.env'
-  }), TypeOrmModule.forRoot({
-    type: 'postgres',
-    url: process.env.DATABASE_URL,
-    autoLoadEntities: true,
-    synchronize: true
+  }), TypeOrmModule.forRootAsync({
+    inject: [ConfigService],
+    useFactory: (configService: ConfigService) => {
+      const nodeEnv = configService.get<string>('NODE_ENV', 'development');
+      const allowDevSync =
+        nodeEnv === 'development' &&
+        configService.get<string>('TYPEORM_SYNCHRONIZE') === 'true';
+      return {
+        type: 'postgres' as const,
+        url: configService.get<string>('DATABASE_URL'),
+        autoLoadEntities: true,
+        synchronize: allowDevSync,
+        migrations: [AddAgentCredentialsAndEnrollmentCodes1764280000000],
+      };
+    },
   }), ScheduleModule.forRoot(), UserModule, AuthModule, EmailModule, WorkspaceModule, WorkspaceMemberModule, AlertModule, AuditLogsModule, ConnectorsModule, EventsModule, IntegrationsModule, RetentionModule, DeviceModule, AgentModule, SensitiveDataTypeModule, FindingModule, HealthModule, DeletionRequestsModule, PolicyModule, ExportModule, PolicyDecisionModule, EnforcementActionModule, RiskRuleModule, RiskFindingModule, DashboardModule, ReportsModule, MonitoringSearchModule],
   controllers: [AppController],
   providers: [AppService],

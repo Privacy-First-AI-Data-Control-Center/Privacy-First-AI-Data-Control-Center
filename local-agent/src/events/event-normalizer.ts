@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { MappedClaudeCodeEvent } from '../connectors/claude-code/event-mapper.js';
-import type { RedactionOutcome } from '../security/redaction.service.js';
+import type { SensitiveRuleId } from '../security/redaction.service.js';
+import { projectSafeMetadata, type SafeEventMetadata } from './event-allowlist.js';
 import {
   EVENT_SCHEMA_VERSION,
   type NormalizedAgentEvent,
@@ -41,13 +42,23 @@ export class EventNormalizer {
 
   public toNormalizedAgentEvent(
     mappedEvent: MappedClaudeCodeEvent,
-    redactionOutcome: RedactionOutcome<{
+    redactionSummary: {
       summary: string;
-      workingDirectory: string | null;
-      metadata: Record<string, unknown>;
-    }>,
+      metadata: SafeEventMetadata;
+      applied: boolean;
+      matchedRules: SensitiveRuleId[];
+      redactedCount: number;
+    },
   ): NormalizedAgentEvent {
     const dedupeKey = computeDedupeKey(mappedEvent, this.deviceId);
+
+    const safeMetadata = projectSafeMetadata({
+      ...redactionSummary.metadata,
+      hookEventName: mappedEvent.hookEventName,
+      toolName: mappedEvent.toolName,
+      toolUseId: mappedEvent.toolUseId,
+      redactionCount: redactionSummary.redactedCount,
+    });
 
     const candidate: NormalizedAgentEvent = {
       eventId: mappedEvent.eventId,
@@ -64,19 +75,13 @@ export class EventNormalizer {
       occurredAt: mappedEvent.occurredAt,
       confidence: mappedEvent.confidence,
       severity: mappedEvent.severity,
-      summary: redactionOutcome.data.summary,
+      summary: redactionSummary.summary,
       correlationId: mappedEvent.sessionId,
-      metadata: {
-        ...redactionOutcome.data.metadata,
-        hookEventName: mappedEvent.hookEventName,
-        toolName: mappedEvent.toolName,
-        toolUseId: mappedEvent.toolUseId,
-        workingDirectory: redactionOutcome.data.workingDirectory,
-      },
+      metadata: safeMetadata,
       redaction: {
-        applied: redactionOutcome.applied,
-        rules: redactionOutcome.matchedRules,
-        redactedCount: redactionOutcome.redactedCount,
+        applied: redactionSummary.applied,
+        rules: redactionSummary.matchedRules,
+        redactedCount: redactionSummary.redactedCount,
       },
     };
 

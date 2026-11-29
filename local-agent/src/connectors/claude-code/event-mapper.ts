@@ -1,4 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import {
+  allowlistToolName,
+  classifyHostCategory,
+  classifyPathByExtension,
+  projectSafeMetadata,
+  sanitizeErrorCode,
+  type CommandRiskLevel,
+  type PathClass,
+  type SafeEventMetadata,
+} from '../../events/event-allowlist.js';
 import type { ClaudeCodeHookEventName, ClaudeCodeHookPayload } from './hook-handler.js';
 
 /**
@@ -57,11 +67,10 @@ export interface MappedClaudeCodeEvent {
   confidence: ConfidenceLevel;
   severity: EventSeverity;
   sessionId: string | null;
-  workingDirectory: string | null;
   toolName: string | null;
   toolUseId: string | null;
   summary: string;
-  metadata: Record<string, unknown>;
+  metadata: SafeEventMetadata;
 }
 
 const SENSITIVE_PATH_PATTERNS = [
@@ -83,27 +92,56 @@ const HIGH_RISK_COMMAND_PATTERNS = [
   /\bmkfs\b/i,
 ];
 
-function isSensitiveFilePath(filePath: string | null): boolean {
+const SENSITIVE_PATTERN_CLASSES: readonly PathClass[] = [
+  'ENV_FILE',
+  'SSH_KEY_FILE',
+  'CLOUD_CREDENTIAL_FILE',
+  'PRIVATE_KEY_FILE',
+  'PRIVATE_KEY_FILE',
+  'SYSTEM_AUTH_FILE',
+];
+
+function classifySensitivePath(filePath: string | null): {
+  isSensitivePath: boolean;
+  pathClass: PathClass | null;
+} {
   if (!filePath) {
-    return false;
+    return { isSensitivePath: false, pathClass: null };
   }
-  return SENSITIVE_PATH_PATTERNS.some((regex) => regex.test(filePath));
+  for (let i = 0; i < SENSITIVE_PATH_PATTERNS.length; i += 1) {
+    const regex = SENSITIVE_PATH_PATTERNS[i];
+    if (regex && regex.test(filePath)) {
+      const sensitiveClass = SENSITIVE_PATTERN_CLASSES[i] ?? 'PRIVATE_KEY_FILE';
+      return {
+        isSensitivePath: true,
+        pathClass: classifyPathByExtension(filePath, sensitiveClass),
+      };
+    }
+  }
+  return {
+    isSensitivePath: false,
+    pathClass: classifyPathByExtension(filePath, null),
+  };
 }
 
-function classifyCommandSeverity(
+function isSensitiveFilePath(filePath: string | null): boolean {
+  return classifySensitivePath(filePath).isSensitivePath;
+}
+
+function classifyCommandRisk(
   command: string | null,
   isFailure: boolean,
-): EventSeverity {
+): { severity: EventSeverity; riskLevel: CommandRiskLevel } {
   if (command && HIGH_RISK_COMMAND_PATTERNS.some((regex) => regex.test(command))) {
-    return 'high';
+    return { severity: 'high', riskLevel: 'high' };
   }
   if (command && isSensitiveFilePath(command)) {
-    return 'medium';
+    return { severity: 'medium', riskLevel: 'elevated' };
   }
   if (isFailure) {
-    return 'low';
+    return { severity: 'low', riskLevel: 'normal' };
   }
-  return 'info';
+  return { severity: 'info', riskLevel: 'normal' };
 }
 
 function asString(value: unknown): string | null {
@@ -270,7 +308,6 @@ export class ClaudeCodeEventMapper {
     // 1. Command execution tools (Bash)
     if (toolName === 'Bash') {
       const command = asString(toolInput?.command);
-      const description = asString(toolInput?.description);
       const timeoutMs =
         typeof toolInput?.timeout === 'number' ? toolInput.timeout : null;
 
@@ -280,7 +317,7 @@ export class ClaudeCodeEventMapper {
           ? 'tool.command.failed'
           : 'tool.command.completed';
 
-      const severity = classifyCommandSeverity(command, isFailure);
+      const { severity, riskLevel } = classifyCommandRisk(command, isFailure);
 
       return this.buildEvent({
         eventId,
@@ -293,12 +330,11 @@ export class ClaudeCodeEventMapper {
         metadata: {
           tool: 'Bash',
           phase,
-          command,
-          description,
+          operation: 'execute',
+          commandRiskLevel: riskLevel,
           timeoutMs,
-          workingDirectory: payload.cwd ?? null,
           outcome: isFailure ? 'failure' : isPre ? 'pending' : 'success',
-          error: payload.error ?? null,
+          errorCode: sanitizeErrorCode(payload.error),
         },
       });
     }
@@ -306,7 +342,7 @@ export class ClaudeCodeEventMapper {
     // 2. File read tools (Read)
     if (toolName === 'Read') {
       const filePath = extractFilePath(toolInput);
-      const sensitivePath = isSensitiveFilePath(filePath);
+      const { isSensitivePath, pathClass } = classifySensitivePath(filePath);
 
       return this.buildEvent({
         eventId,
@@ -314,14 +350,14 @@ export class ClaudeCodeEventMapper {
         payload,
         eventType: 'file.read',
         category: 'file_access',
-        severity: sensitivePath ? 'high' : 'info',
-        summary: `Claude Code ${phase} file read${filePath ? `: ${filePath}` : ''}`,
+        severity: isSensitivePath ? 'high' : 'info',
+        summary: `Claude Code ${phase} file read${pathClass ? ` (${pathClass})` : ''}`,
         metadata: {
           tool: 'Read',
           phase,
           operation: 'read',
-          filePath,
-          isSensitivePath: sensitivePath,
+          pathClass,
+          isSensitivePath,
           offset: typeof toolInput?.offset === 'number' ? toolInput.offset : null,
           limit: typeof toolInput?.limit === 'number' ? toolInput.limit : null,
           fileContentCaptured: false,
@@ -332,7 +368,7 @@ export class ClaudeCodeEventMapper {
     // 3. File write tools (Write, NotebookEdit)
     if (toolName === 'Write' || toolName === 'NotebookEdit') {
       const filePath = extractFilePath(toolInput);
-      const sensitivePath = isSensitiveFilePath(filePath);
+      const { isSensitivePath, pathClass } = classifySensitivePath(filePath);
       const rawContent = typeof toolInput?.content === 'string' ? toolInput.content : null;
 
       return this.buildEvent({
@@ -341,14 +377,14 @@ export class ClaudeCodeEventMapper {
         payload,
         eventType: 'file.write',
         category: 'file_access',
-        severity: sensitivePath ? 'high' : 'low',
-        summary: `Claude Code ${phase} file write${filePath ? `: ${filePath}` : ''}`,
+        severity: isSensitivePath ? 'high' : 'low',
+        summary: `Claude Code ${phase} file write${pathClass ? ` (${pathClass})` : ''}`,
         metadata: {
           tool: toolName,
           phase,
           operation: 'write',
-          filePath,
-          isSensitivePath: sensitivePath,
+          pathClass,
+          isSensitivePath,
           contentByteLength:
             rawContent !== null ? Buffer.byteLength(rawContent, 'utf8') : null,
           fileContentCaptured: false,
@@ -359,7 +395,7 @@ export class ClaudeCodeEventMapper {
     // 4. File edit tools (Edit, MultiEdit)
     if (toolName === 'Edit' || toolName === 'MultiEdit') {
       const filePath = extractFilePath(toolInput);
-      const sensitivePath = isSensitiveFilePath(filePath);
+      const { isSensitivePath, pathClass } = classifySensitivePath(filePath);
       const editsArray = Array.isArray(toolInput?.edits) ? toolInput.edits : null;
 
       return this.buildEvent({
@@ -368,14 +404,14 @@ export class ClaudeCodeEventMapper {
         payload,
         eventType: 'file.edit',
         category: 'file_access',
-        severity: sensitivePath ? 'high' : 'low',
-        summary: `Claude Code ${phase} file edit${filePath ? `: ${filePath}` : ''}`,
+        severity: isSensitivePath ? 'high' : 'low',
+        summary: `Claude Code ${phase} file edit${pathClass ? ` (${pathClass})` : ''}`,
         metadata: {
           tool: toolName,
           phase,
           operation: 'edit',
-          filePath,
-          isSensitivePath: sensitivePath,
+          pathClass,
+          isSensitivePath,
           editCount: editsArray ? editsArray.length : 1,
           replaceAll:
             typeof toolInput?.replace_all === 'boolean'
@@ -389,7 +425,7 @@ export class ClaudeCodeEventMapper {
     // 5. File / code search tools (Glob, Grep, LS)
     if (toolName === 'Glob' || toolName === 'Grep' || toolName === 'LS') {
       const targetPath = extractFilePath(toolInput);
-      const pattern = asString(toolInput?.pattern);
+      const { isSensitivePath, pathClass } = classifySensitivePath(targetPath);
 
       return this.buildEvent({
         eventId,
@@ -397,14 +433,14 @@ export class ClaudeCodeEventMapper {
         payload,
         eventType: 'file.search',
         category: 'file_access',
-        severity: isSensitiveFilePath(targetPath) ? 'medium' : 'info',
+        severity: isSensitivePath ? 'medium' : 'info',
         summary: `Claude Code ${phase} ${toolName} search`,
         metadata: {
           tool: toolName,
           phase,
           operation: 'search',
-          targetPath: targetPath ?? payload.cwd ?? null,
-          pattern,
+          pathClass,
+          isSensitivePath,
         },
       });
     }
@@ -412,7 +448,7 @@ export class ClaudeCodeEventMapper {
     // 6. Network / Web tools (WebFetch, WebSearch)
     if (toolName === 'WebFetch' || toolName === 'WebSearch') {
       const url = asString(toolInput?.url);
-      const query = asString(toolInput?.query);
+      const hostCategory = classifyHostCategory(url);
 
       return this.buildEvent({
         eventId,
@@ -425,8 +461,8 @@ export class ClaudeCodeEventMapper {
         metadata: {
           tool: toolName,
           phase,
-          url,
-          query,
+          operation: 'network',
+          hostCategory,
           payloadContentCaptured: false,
         },
       });
@@ -439,6 +475,8 @@ export class ClaudeCodeEventMapper {
         ? 'tool.call.failed'
         : 'tool.call.completed';
 
+    const safeTool = allowlistToolName(toolName) ?? 'unknown';
+
     return this.buildEvent({
       eventId,
       occurredAt,
@@ -446,12 +484,13 @@ export class ClaudeCodeEventMapper {
       eventType: fallbackType,
       category: 'command_execution',
       severity: isFailure ? 'low' : 'info',
-      summary: `Claude Code ${phase} tool ${toolName ?? 'unknown'}`,
+      summary: `Claude Code ${phase} tool ${safeTool}`,
       metadata: {
-        tool: toolName,
+        tool: safeTool,
         phase,
-        inputKeys: toolInput ? Object.keys(toolInput) : [],
-        error: payload.error ?? null,
+        operation: 'tool',
+        inputKeyCount: toolInput ? Object.keys(toolInput).length : 0,
+        errorCode: sanitizeErrorCode(payload.error),
       },
     });
   }
@@ -467,6 +506,11 @@ export class ClaudeCodeEventMapper {
     metadata: Record<string, unknown>;
   }): MappedClaudeCodeEvent {
     const { payload } = params;
+    const safeMetadata = projectSafeMetadata({
+      ...params.metadata,
+      permissionMode: payload.permission_mode ?? null,
+    });
+
     return {
       eventId: params.eventId,
       connectorSlug: 'claude-code',
@@ -478,14 +522,10 @@ export class ClaudeCodeEventMapper {
       confidence: 'observed',
       severity: params.severity,
       sessionId: payload.session_id ?? null,
-      workingDirectory: payload.cwd ?? null,
-      toolName: payload.tool_name ?? null,
+      toolName: allowlistToolName(payload.tool_name),
       toolUseId: payload.tool_use_id ?? null,
       summary: params.summary,
-      metadata: {
-        ...params.metadata,
-        permissionMode: payload.permission_mode ?? null,
-      },
+      metadata: safeMetadata,
     };
   }
 }

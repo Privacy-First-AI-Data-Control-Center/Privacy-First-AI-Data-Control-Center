@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SafeEventMetadataSchema } from './event-allowlist.js';
 
 export const EVENT_SCHEMA_VERSION = '1.0.0' as const;
 
@@ -53,7 +54,7 @@ export const NormalizedAgentEventSchema = z.object({
   severity: EventSeveritySchema,
   summary: z.string().min(1).max(1024),
   correlationId: z.string().nullable(),
-  metadata: z.record(z.string(), z.unknown()),
+  metadata: SafeEventMetadataSchema,
   redaction: EventRedactionMetadataSchema,
 });
 

@@ -1,4 +1,4 @@
-import {Body, Controller, Get, HttpCode, HttpStatus, Param, Patch, Post, UseGuards} from '@nestjs/common';
+import {Body, Controller, Get, HttpCode, HttpStatus, Param, ParseIntPipe, Patch, Post, Req, UseGuards} from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { DeviceService } from './device.service.js';
 import { CreateDeviceDto } from './dto/create-device.dto.js';
@@ -44,6 +44,18 @@ export class DeviceController {
     @Roles(Role.OWNER, Role.ADMIN)
     async updateDeviceInfo(@Param('workspaceId') workspaceId: string, @Param('deviceId') deviceId: string, @Body() updateDeviceDto: UpdateDeviceDto): Promise<string>{
       return await this.deviceService.updateDeviceInfo(workspaceId, deviceId, updateDeviceDto);
+    }
+
+    @ApiOperation({ summary: 'Issue a one-time short-lived enrollment code for a workspace device' })
+    @ApiResponse({ status: 201, description: 'One-time enrollment code generated' })
+    @Post('/:deviceId/enrollment-code')
+    @Roles(Role.OWNER, Role.ADMIN)
+    async issueEnrollmentCode(
+      @Param('workspaceId', ParseIntPipe) workspaceId: number,
+      @Param('deviceId', ParseIntPipe) deviceId: number,
+      @Req() req: { user?: { id?: number } },
+    ) {
+      return this.deviceService.issueEnrollmentCode(workspaceId, deviceId, req.user?.id);
     }
 
     @ApiOperation({ summary: 'Revoke a device agent credentials' })

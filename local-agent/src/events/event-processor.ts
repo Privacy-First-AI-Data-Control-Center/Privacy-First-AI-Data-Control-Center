@@ -1,7 +1,12 @@
 import type { MappedClaudeCodeEvent } from '../connectors/claude-code/event-mapper.js';
+import type { ClaudeCodeHookPayload } from '../connectors/claude-code/hook-handler.js';
 import type { EnqueueResult } from '../queue/sqlite.repository.js';
 import { QueueService } from '../queue/queue.service.js';
-import { RedactionService } from '../security/redaction.service.js';
+import {
+  RedactionService,
+  type SensitiveRuleId,
+} from '../security/redaction.service.js';
+import { projectSafeMetadata } from './event-allowlist.js';
 import { EventNormalizer } from './event-normalizer.js';
 import type { NormalizedAgentEvent } from './event.schema.js';
 
@@ -17,8 +22,9 @@ export interface EventProcessorOptions {
 }
 
 /**
- * Orchestrates the Stage 4 event pipeline:
- * Mapped Event -> Sensitive-Data Redaction -> Canonical Normalization -> SQLite Persistent Queue
+ * Orchestrates the event pipeline:
+ * Mapped Event + Transient In-Memory Payload Scan -> Allowlisted Projection -> Canonical Normalization -> Persistent Queue.
+ * Raw inputs are inspected in memory only for detection telemetry and are NEVER persisted.
  */
 export class EventProcessor {
   private readonly redactionService: RedactionService;
@@ -33,21 +39,50 @@ export class EventProcessor {
 
   public processMappedEvent(
     mappedEvent: MappedClaudeCodeEvent,
+    rawPayloadForInspection?: ClaudeCodeHookPayload,
   ): ProcessedEventResult {
-    // 1. Redact sensitive values BEFORE normalization and disk persistence (NFR-02, FR-09)
-    const redactionOutcome = this.redactionService.redactObject({
-      summary: mappedEvent.summary,
-      workingDirectory: mappedEvent.workingDirectory,
-      metadata: mappedEvent.metadata,
-    });
-
-    // 2. Normalize into canonical schema with deterministic dedupeKey
-    const normalizedEvent = this.eventNormalizer.toNormalizedAgentEvent(
-      mappedEvent,
-      redactionOutcome,
+    // 1. Project metadata through strict allowlist (drops any raw/unknown keys by default)
+    const allowlistedMetadata = projectSafeMetadata(
+      mappedEvent.metadata as Record<string, unknown>,
     );
 
-    // 3. Persist to SQLite queue with deduplication check
+    // 2. Defense-in-depth redaction scan on safe summary + metadata
+    const safeScan = this.redactionService.redactObject({
+      summary: mappedEvent.summary,
+      metadata: allowlistedMetadata,
+    });
+
+    const matchedRules = new Set<SensitiveRuleId>(safeScan.matchedRules);
+    let redactedCount = safeScan.redactedCount;
+
+    // 3. Transient in-memory scan of raw tool input / error so redaction metrics
+    //    are recorded WITHOUT retaining any raw input text in telemetry.
+    if (rawPayloadForInspection) {
+      const transientScan = this.redactionService.redactObject({
+        tool_input: rawPayloadForInspection.tool_input ?? null,
+        error: rawPayloadForInspection.error ?? null,
+      });
+      for (const ruleId of transientScan.matchedRules) {
+        matchedRules.add(ruleId);
+      }
+      redactedCount += transientScan.redactedCount;
+    }
+
+    // 4. Normalize into canonical allowlisted schema with deterministic dedupeKey
+    const normalizedEvent = this.eventNormalizer.toNormalizedAgentEvent(
+      mappedEvent,
+      {
+        summary: safeScan.data.summary,
+        metadata: projectSafeMetadata(
+          safeScan.data.metadata as Record<string, unknown>,
+        ),
+        applied: redactedCount > 0,
+        matchedRules: Array.from(matchedRules),
+        redactedCount,
+      },
+    );
+
+    // 5. Persist strictly sanitized SafeEvent to local queue
     const queueResult = this.queueService.enqueue(normalizedEvent);
 
     return {

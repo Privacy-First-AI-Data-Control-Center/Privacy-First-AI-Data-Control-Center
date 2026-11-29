@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { projectSafeMetadata } from '../../events/event-allowlist.js';
 import { EventProcessor } from '../../events/event-processor.js';
 import type { PolicyEvaluationResult } from '../../policy/policy-engine.service.js';
 import { ClaudeCodeConnectorService } from './connector.service.js';
@@ -105,24 +106,27 @@ export class ClaudeCodeHookHandler {
     const receivedAt = new Date().toISOString();
     const mappedEvent = this.connectorService.normalizeHookPayload(payload, connectorSlug);
 
-    if (policyEvaluation && (policyEvaluation.decision === 'BLOCK' || policyEvaluation.decision === 'WARN')) {
-      mappedEvent.metadata = {
+    if (policyEvaluation && policyEvaluation.decision !== 'ALLOW') {
+      mappedEvent.metadata = projectSafeMetadata({
         ...mappedEvent.metadata,
         policyDecision: policyEvaluation.decision,
         policyId: policyEvaluation.policyId,
         policyVersionId: policyEvaluation.policyVersionId,
         policyName: policyEvaluation.policyName,
         ruleId: policyEvaluation.ruleId,
-        policyReason: policyEvaluation.reason,
-        matchedValue: policyEvaluation.matchedValue,
-      };
-      if (policyEvaluation.decision === 'BLOCK') {
+        reasonCode: policyEvaluation.reasonCode,
+        categories: policyEvaluation.categories,
+      });
+      if (
+        policyEvaluation.decision === 'BLOCK' ||
+        policyEvaluation.decision === 'REQUIRE_APPROVAL'
+      ) {
         mappedEvent.severity = 'high';
       }
     }
 
     const { normalizedEvent, queueResult } =
-      this.eventProcessor.processMappedEvent(mappedEvent);
+      this.eventProcessor.processMappedEvent(mappedEvent, payload);
 
     return {
       status: 'accepted',

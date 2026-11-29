@@ -1,4 +1,5 @@
 import type { NormalizedAgentEvent } from '../events/event.schema.js';
+import type { KeyProvider, KeyProviderState } from '../security/key-provider.js';
 import {
   type EnqueueResult,
   type QueuedEventRow,
@@ -10,9 +11,12 @@ import {
 export interface QueueServiceOptions {
   repository?: SqliteQueueRepository;
   dbPath?: string;
+  keyProvider?: KeyProvider;
+  installationId?: string;
   maxCapacity?: number;
   maxRetries?: number;
   baseDelayMs?: number;
+  now?: () => number;
 }
 
 export class QueueService {
@@ -23,10 +27,36 @@ export class QueueService {
 
   constructor(options: QueueServiceOptions = {}) {
     this.repository =
-      options.repository ?? new SqliteQueueRepository(options.dbPath ?? ':memory:');
+      options.repository ??
+      new SqliteQueueRepository({
+        dbPath: options.dbPath ?? ':memory:',
+        keyProvider: options.keyProvider,
+        installationId: options.installationId,
+        now: options.now,
+      });
     this.maxCapacity = options.maxCapacity ?? 5000;
     this.maxRetries = options.maxRetries ?? 5;
     this.baseDelayMs = options.baseDelayMs ?? 2000;
+  }
+
+  public getLockState(): { state: KeyProviderState; reason: string | null } {
+    return this.repository.getLockState();
+  }
+
+  public getActiveKeyId(): string | null {
+    return this.repository.getActiveKeyId();
+  }
+
+  public resetLockedQueue(confirmed: boolean): void {
+    this.repository.resetLockedQueue(confirmed);
+  }
+
+  public rotateEncryptionKey(): {
+    previousKeyId: string;
+    newKeyId: string;
+    reencryptedCount: number;
+  } {
+    return this.repository.rotateEncryptionKey();
   }
 
   public enqueue(event: NormalizedAgentEvent): EnqueueResult {
@@ -40,7 +70,7 @@ export class QueueService {
     const rows = this.repository.fetchReadyBatch(limit, nowIso);
     return rows.map((row) => ({
       row,
-      event: JSON.parse(row.payloadJson) as NormalizedAgentEvent,
+      event: this.repository.decryptRowPayload(row),
     }));
   }
 
@@ -80,8 +110,12 @@ export class QueueService {
       retryCount: row.retryCount,
       createdAt: row.createdAt,
       deliveredAt: row.deliveredAt,
-      event: JSON.parse(row.payloadJson) as NormalizedAgentEvent,
+      event: this.repository.decryptRowPayload(row),
     }));
+  }
+
+  public pruneExpiredEvents(retentionMs: number): number {
+    return this.repository.pruneExpiredEvents(retentionMs);
   }
 
   public close(): void {

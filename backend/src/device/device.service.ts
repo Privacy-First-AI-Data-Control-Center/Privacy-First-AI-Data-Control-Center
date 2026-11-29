@@ -106,6 +106,10 @@ export class DeviceService {
         return await this.agentService.getAgentList(deviceId);
     }
 
+    async issueEnrollmentCode(workspaceId: number, deviceId: number, createdByUserId?: number) {
+        return this.agentService.issueEnrollmentCode(workspaceId, deviceId, createdByUserId);
+    }
+
     async revokeDevice(workspaceId: string, deviceId: string): Promise<string> {
         const device = await this.deviceRepo.findOne({
             where: {

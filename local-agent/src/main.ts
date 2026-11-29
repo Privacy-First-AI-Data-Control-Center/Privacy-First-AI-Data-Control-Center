@@ -5,9 +5,10 @@ async function bootstrap(): Promise<void> {
   const config = new ConfigService();
   const server = await buildServer({ configService: config });
 
-  if (config.isUsingDefaultDevToken) {
+  if (config.allowInsecureLocalDev || config.isUsingDefaultDevToken) {
     server.log.warn(
-      'Using default development LOCAL_WEBHOOK_TOKEN. Set a unique secret in .env before connecting real hooks.',
+      { mode: 'ALLOW_INSECURE_LOCAL_DEV', host: config.host },
+      'WARNING: Running in explicit insecure local development mode on loopback. Set a unique LOCAL_WEBHOOK_TOKEN before connecting real hooks.',
     );
   }
 

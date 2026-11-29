@@ -57,6 +57,7 @@ describe('Stage 1: Local Agent Foundation & Health Endpoint', () => {
       parseEnv({
         NODE_ENV: 'development',
         HOST: '0.0.0.0',
+        LOCAL_WEBHOOK_TOKEN: 'test-webhook-secret-token-12345',
       }),
     ).toThrow(/HOST/);
   });
@@ -66,16 +67,49 @@ describe('Stage 1: Local Agent Foundation & Health Endpoint', () => {
       parseEnv({
         NODE_ENV: 'development',
         PORT: '70000',
+        LOCAL_WEBHOOK_TOKEN: 'test-webhook-secret-token-12345',
       }),
     ).toThrow(/PORT/);
   });
 
-  it('requires a custom LOCAL_WEBHOOK_TOKEN (>= 16 chars) in production', () => {
+  it('requires explicit LOCAL_WEBHOOK_TOKEN even in development unless ALLOW_INSECURE_LOCAL_DEV=true', () => {
+    expect(() =>
+      parseEnv({
+        NODE_ENV: 'development',
+      }),
+    ).toThrow(/LOCAL_WEBHOOK_TOKEN/);
+
+    expect(() =>
+      parseEnv({
+        NODE_ENV: 'development',
+        LOCAL_WEBHOOK_TOKEN: 'dev-local-webhook-token-change-me',
+      }),
+    ).toThrow(/ALLOW_INSECURE_LOCAL_DEV/);
+
+    const explicitInsecure = parseEnv({
+      NODE_ENV: 'development',
+      ALLOW_INSECURE_LOCAL_DEV: 'true',
+    });
+    expect(explicitInsecure.ALLOW_INSECURE_LOCAL_DEV).toBe(true);
+    expect(explicitInsecure.LOCAL_WEBHOOK_TOKEN).toBe(
+      'dev-local-webhook-token-change-me',
+    );
+  });
+
+  it('requires a custom LOCAL_WEBHOOK_TOKEN (>= 16 chars) and rejects ALLOW_INSECURE_LOCAL_DEV in production', () => {
     expect(() =>
       parseEnv({
         NODE_ENV: 'production',
       }),
     ).toThrow(/LOCAL_WEBHOOK_TOKEN/);
+
+    expect(() =>
+      parseEnv({
+        NODE_ENV: 'production',
+        ALLOW_INSECURE_LOCAL_DEV: 'true',
+        LOCAL_WEBHOOK_TOKEN: 'prod-secure-token-9876543210',
+      }),
+    ).toThrow(/ALLOW_INSECURE_LOCAL_DEV/);
 
     expect(() =>
       parseEnv({

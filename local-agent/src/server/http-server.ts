@@ -13,6 +13,10 @@ import { EventProcessor } from '../events/event-processor.js';
 import { HealthService } from '../health/health.service.js';
 import { PolicyEngineService } from '../policy/policy-engine.service.js';
 import { QueueService } from '../queue/queue.service.js';
+import {
+  InMemoryKeyProvider,
+  OsCredentialKeyProvider,
+} from '../security/key-provider.js';
 import { RedactionService } from '../security/redaction.service.js';
 import { registerClaudeCodeRoute } from './routes/claude-code.route.js';
 import { registerHealthRoute } from './routes/health.route.js';
@@ -24,6 +28,7 @@ export interface BuildServerOptions {
   eventProcessor?: EventProcessor;
   hookHandler?: ClaudeCodeHookHandler;
   policyEngine?: PolicyEngineService;
+  loggerStream?: NodeJS.WritableStream;
 }
 
 export async function buildServer(
@@ -32,10 +37,16 @@ export async function buildServer(
   const config = options.configService ?? getConfigService();
   const resolvedDeviceId = resolveLocalDeviceId(config.agentDeviceId);
 
+  const dbPath = config.isTest ? ':memory:' : config.sqliteDbPath;
   const queueService =
     options.queueService ??
     new QueueService({
-      dbPath: config.isTest ? ':memory:' : config.sqliteDbPath,
+      dbPath,
+      keyProvider:
+        dbPath === ':memory:' || config.isTest
+          ? new InMemoryKeyProvider()
+          : new OsCredentialKeyProvider(),
+      installationId: resolvedDeviceId,
       maxCapacity: config.queueMaxCapacity,
     });
 
@@ -63,20 +74,26 @@ export async function buildServer(
     });
 
   const loggerOptions: FastifyServerOptions['logger'] =
-    config.logLevel === 'silent'
+    config.logLevel === 'silent' && !options.loggerStream
       ? false
       : {
-          level: config.logLevel,
+          level: config.logLevel === 'silent' ? 'info' : config.logLevel,
+          ...(options.loggerStream ? { stream: options.loggerStream } : {}),
           redact: {
             paths: [
               'req.headers.authorization',
               'req.headers["x-webhook-token"]',
               'req.headers["x-agent-token"]',
+              'req.body',
+              'body',
               'headers.authorization',
               'headers["x-webhook-token"]',
+              'headers["x-agent-token"]',
               '*.password',
               '*.secret',
               '*.token',
+              '*.matchedValue',
+              '*.tool_input',
             ],
             censor: '[REDACTED]',
           },
@@ -87,9 +104,16 @@ export async function buildServer(
     bodyLimit: config.maxBodyBytes,
   });
 
+  server.addHook('onSend', async (request, reply, payload) => {
+    reply.header('x-request-id', request.id);
+    reply.header('x-content-type-options', 'nosniff');
+    reply.header('cache-control', 'no-store');
+    return payload;
+  });
+
   const agentAuthService = new AgentAuthService({
     deviceId: resolvedDeviceId,
-    credentialToken: config.agentCredentialToken || 'dev-local-agent-token',
+    credentialToken: config.agentCredentialToken,
   });
 
   const backendClient = new BackendClient({
@@ -175,7 +199,7 @@ export async function buildServer(
   server.setErrorHandler(async (error: FastifyError, request, reply) => {
     if (error.code === 'FST_ERR_CTP_BODY_TOO_LARGE' || error.statusCode === 413) {
       request.log.warn(
-        { url: request.url, maxBodyBytes: config.maxBodyBytes },
+        { requestId: request.id, maxBodyBytes: config.maxBodyBytes, errorCode: 'PAYLOAD_TOO_LARGE' },
         'Rejected oversized request payload',
       );
       return reply.code(413).send({
@@ -197,7 +221,14 @@ export async function buildServer(
       });
     }
 
-    request.log.error({ err: error }, 'Unhandled server error');
+    request.log.error(
+      {
+        requestId: request.id,
+        errorCode: error.code ?? 'INTERNAL_SERVER_ERROR',
+        statusCode: error.statusCode ?? 500,
+      },
+      'Unhandled server error',
+    );
     return reply.code(error.statusCode ?? 500).send({
       status: 'error',
       error: 'INTERNAL_SERVER_ERROR',
