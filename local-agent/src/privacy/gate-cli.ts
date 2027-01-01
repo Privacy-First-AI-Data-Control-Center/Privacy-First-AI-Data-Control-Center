@@ -1,4 +1,5 @@
-// One request per private stdin pipe. No file contents are sent to the backend.
+// One request per private stdin pipe, or framed requests with --worker.
+// No file contents are sent to the backend.
 import { readFileSync } from 'node:fs';
 import { parse } from 'dotenv';
 import { ConfigService } from '../config/config.service.js';
@@ -7,6 +8,7 @@ import { AgentAuthService } from '../backend/agent-auth.service.js';
 import { BackendClient } from '../backend/backend-client.js';
 import { PolicyEngineService } from '../policy/policy-engine.service.js';
 import { inspectContent } from './gate.js';
+import { runWorker } from './gate-worker.js';
 
 async function loadEngine() {
   const file = parse(readFileSync('.env'));
@@ -62,12 +64,30 @@ async function loadEngine() {
   return engine;
 }
 
-let policyReady = false;
-try {
-  const input = JSON.parse(readFileSync(0, 'utf8'));
-  const engine = await loadEngine();
-  policyReady = true;
-  process.stdout.write(JSON.stringify(inspectContent(input, engine)));
-} catch {
-  process.exitCode = policyReady ? 1 : 2;
+if (process.argv.includes('--worker')) {
+  // Frames own stdout. Silence incidental console output so it cannot corrupt
+  // framing or carry payload data into diagnostics.
+  const out = process.stdout.write.bind(process.stdout);
+  for (const level of ['log', 'info', 'warn', 'error', 'debug', 'trace'] as const) {
+    console[level] = () => {};
+  }
+  runWorker({
+    input: process.stdin,
+    write: (frame) => {
+      out(frame);
+    },
+    loadEngine,
+    onFatal: () => process.exit(3),
+  });
+} else {
+  // One-shot compatibility: one request per process.
+  let policyReady = false;
+  try {
+    const input = JSON.parse(readFileSync(0, 'utf8'));
+    const engine = await loadEngine();
+    policyReady = true;
+    process.stdout.write(JSON.stringify(inspectContent(input, engine)));
+  } catch {
+    process.exitCode = policyReady ? 1 : 2;
+  }
 }

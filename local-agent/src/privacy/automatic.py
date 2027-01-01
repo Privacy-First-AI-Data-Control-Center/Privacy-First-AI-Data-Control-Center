@@ -2,6 +2,8 @@
 import hashlib
 import json
 import os
+import secrets
+import select
 import socket
 import struct
 import subprocess
@@ -19,9 +21,120 @@ BLOCK = {"continue": False, "stopReason": "Local privacy scan unavailable or uns
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = ROOT.parent
 MAX_TEXT = 65536
+MAX_FRAME = 2 * 1024 * 1024
+POLICY_TIMEOUT = 12
+POLICY_CODES = {"REJECTED": 1, "UNAVAILABLE": 2, "DEADLINE": 2}
 
 
-def inspect(text, detector, path=""):
+class WorkerFailure(Exception):
+    """Policy worker transport fault. Carries no payload data."""
+
+
+class PolicyWorker:
+    """One persistent Node policy child over private pipes, one outstanding request.
+
+    Any fault fails the pending operation and discards the child. A later request starts
+    a clean child. Requests are never resent and earlier decisions are never reused.
+    """
+
+    def __init__(self, command=None, timeout=POLICY_TIMEOUT):
+        self.command, self.timeout, self.proc = command, timeout, None
+
+    @property
+    def pid(self):
+        return self.proc.pid if self.proc else None
+
+    def start(self):
+        self.close()
+        self.proc = subprocess.Popen(
+            self.command or ["node", "--import", "tsx", "src/privacy/gate-cli.ts", "--worker"],
+            cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+        os.set_blocking(self.proc.stdin.fileno(), False)
+        os.set_blocking(self.proc.stdout.fileno(), False)
+
+    def close(self):
+        proc, self.proc = self.proc, None
+        if proc:
+            proc.kill()
+            proc.wait()
+            proc.stdin.close()
+            proc.stdout.close()
+
+    def inspect(self, payload):
+        ident = secrets.token_hex(16)
+        body = json.dumps({"id": ident, "deadline": int((time.time() + self.timeout) * 1000),
+                           "request": payload}).encode()
+        if len(body) > MAX_FRAME:
+            raise ValueError("Request too large")
+        if self.proc is None or self.proc.poll() is not None:
+            self.start()
+        try:
+            reply = self._exchange(struct.pack(">I", len(body)) + body, ident,
+                                   time.monotonic() + self.timeout)
+        except BaseException as error:
+            self.close()
+            if not isinstance(error, Exception):
+                raise
+            reply = None
+        if reply is None:
+            # Raised outside the handler so no chained exception carries child output.
+            raise WorkerFailure("Policy worker failed")
+        if reply["ok"]:
+            return reply["result"]
+        raise subprocess.CalledProcessError(POLICY_CODES[reply["code"]], "policy-worker")
+
+    def _exchange(self, frame, ident, end):
+        self._send(frame, end)
+        size = struct.unpack(">I", self._recv(4, end))[0]
+        if size > MAX_FRAME:
+            raise ValueError("Frame too large")
+        reply = json.loads(self._recv(size, end).decode("utf-8"))
+        if not isinstance(reply, dict) or reply.get("id") != ident:
+            raise ValueError("Mismatched reply")
+        if reply.get("ok") is False and set(reply) == {"id", "ok", "code"} \
+                and reply["code"] in POLICY_CODES:
+            return reply
+        result = reply.get("result")
+        if reply.get("ok") is True and set(reply) == {"id", "ok", "result"} \
+                and isinstance(result, dict) and set(result) == {"spans", "warn"} \
+                and type(result["warn"]) is bool and isinstance(result["spans"], list) \
+                and all(isinstance(s, list) and len(s) == 2 and all(type(v) is int for v in s)
+                        for s in result["spans"]):
+            return reply
+        raise ValueError("Malformed reply")
+
+    def _send(self, data, end):
+        fd, view = self.proc.stdin.fileno(), memoryview(data)
+        while view:
+            self._wait(fd, end, write=True)
+            try:
+                view = view[os.write(fd, view):]
+            except BlockingIOError:
+                continue
+
+    def _recv(self, size, end):
+        fd, chunks = self.proc.stdout.fileno(), []
+        while size:
+            self._wait(fd, end)
+            try:
+                chunk = os.read(fd, min(size, 65536))
+            except BlockingIOError:
+                continue
+            if not chunk:
+                raise EOFError("Policy worker exited")
+            chunks.append(chunk)
+            size -= len(chunk)
+        return b"".join(chunks)
+
+    @staticmethod
+    def _wait(fd, end, write=False):
+        left = end - time.monotonic()
+        ready = select.select([] if write else [fd], [fd] if write else [], [], max(left, 0))
+        if left <= 0 or not any(ready):
+            raise TimeoutError("Policy worker deadline")
+
+
+def inspect(text, detector, path="", policy=None):
     if __package__:
         from .private_file import RULES
     else:
@@ -37,6 +150,8 @@ def inspect(text, detector, path=""):
             spans.append(match.span(1))
     payload = dict(tool="Read" if path else "UserPromptSubmit", path=path,
                    text=text, labels=sorted(labels), spans=spans)
+    if policy is not None:
+        return policy.inspect(payload)
     result = subprocess.run(["node", "--import", "tsx", "src/privacy/gate-cli.ts"],
                             cwd=ROOT, input=json.dumps(payload), text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -70,11 +185,11 @@ def deny(event, response):
     return response
 
 
-def handle(event, detector, vault):
-    return deny(event, decide(event, detector, vault))
+def handle(event, detector, vault, policy=None):
+    return deny(event, decide(event, detector, vault, policy))
 
 
-def decide(event, detector, vault):
+def decide(event, detector, vault, policy=None):
     sid = event["session_id"]
     kind = event["hook_event_name"]
     if kind == "SessionEnd":
@@ -93,7 +208,7 @@ def decide(event, detector, vault):
     if kind == "UserPromptSubmit":
         if "@" in event["prompt"]:
             return BLOCK
-        decision = inspect(event["prompt"], detector)
+        decision = inspect(event["prompt"], detector, policy=policy)
         if decision["spans"]:
             return BLOCK
         return {"systemMessage": "Workspace policy warning"} if decision["warn"] else {}
@@ -110,7 +225,7 @@ def decide(event, detector, vault):
         with path.open("rb") as source:
             raw = source.read(MAX_TEXT+1)
         text = raw.decode("utf-8").replace("\r\n", "\n")
-        decision = inspect(text, detector, str(path))
+        decision = inspect(text, detector, str(path), policy)
         # Bind the exact inspected bytes to one invocation. Never cache the file.
         if len(decision["spans"]) > 2048:
             return BLOCK
@@ -150,6 +265,19 @@ def same_user(peer):
     return struct.unpack("3i", credentials)[1] == os.getuid()
 
 
+def respond(event, detector, sessions, policy=None):
+    try:
+        response = handle(event, detector, sessions, policy)
+    except subprocess.CalledProcessError as error:
+        response = dict(BLOCK, stopReason=(
+            "Cannot verify workspace policy. Check enrollment and policy service."
+            if error.returncode == 2 else "Local privacy policy rejected this operation."
+        ))
+    except Exception:
+        response = BLOCK
+    return deny(event, response)
+
+
 def serve():
     with socket.socket(socket.AF_UNIX) as server:
         server.bind(ADDRESS)
@@ -159,38 +287,43 @@ def serve():
         detector = Detector()
         from vault import Vault
         sessions = Vault()
-        last = time.monotonic()
-        while True:
-            sessions.expire()
-            try:
-                peer, _ = server.accept()
-            except TimeoutError:
-                if time.monotonic() - last > TTL:
-                    return
-                continue
-            with peer:
-                if not same_user(peer):
+        # Warm one Node policy child alongside this worker. It restarts lazily after faults.
+        policy = PolicyWorker()
+        try:
+            policy.start()
+        except OSError:
+            policy.close()
+        try:
+            last = time.monotonic()
+            while True:
+                sessions.expire()
+                try:
+                    peer, _ = server.accept()
+                except TimeoutError:
+                    if time.monotonic() - last > TTL:
+                        return
                     continue
-                last = time.monotonic()
-                peer.settimeout(5)
-                event = None
-                try:
-                    event = json.loads(peer.makefile("rb").readline(4 * 1024 * 1024))
-                    response = handle(event, detector, sessions)
-                except subprocess.CalledProcessError as error:
-                    response = dict(BLOCK, stopReason=(
-                        "Cannot verify workspace policy. Check enrollment and policy service."
-                        if error.returncode == 2 else "Local privacy policy rejected this operation."
-                    ))
-                except Exception:
-                    response = BLOCK
-                response = deny(event, response)
-                try:
-                    peer.sendall(json.dumps(response).encode())
-                except OSError:
-                    pass
-                finally:
-                    event = response = None
+                with peer:
+                    if not same_user(peer):
+                        continue
+                    last = time.monotonic()
+                    peer.settimeout(5)
+                    event = None
+                    try:
+                        event = json.loads(peer.makefile("rb").readline(4 * 1024 * 1024))
+                    except Exception:
+                        response = BLOCK
+                    else:
+                        response = respond(event, detector, sessions, policy)
+                    response = deny(event, response)
+                    try:
+                        peer.sendall(json.dumps(response).encode())
+                    except OSError:
+                        pass
+                    finally:
+                        event = response = None
+        finally:
+            policy.close()
 
 
 def request(event):
