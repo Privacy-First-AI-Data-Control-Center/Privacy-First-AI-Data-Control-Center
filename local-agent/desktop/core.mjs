@@ -164,6 +164,8 @@ export class Controller {
       message: '',
       preview: null,
       error: '',
+      selective:process.env.PFAI_AGY_SELECTIVE==='1',
+      projectPilot: process.env.PFAI_AGY_PROJECT !== undefined,
       detector: false,
       version: null,
       sync: 'pending',
@@ -173,6 +175,40 @@ export class Controller {
       failed: 0,
     };
   }
+  // Never merge vault replies into view, heartbeat, or ordinary action errors.
+  async vault({ op, id, value, text, service }) {
+    const vault = this.server?.privateVault;
+    if (!vault) return { off: true };
+    const failed = { failed: true };
+    try {
+      const name = (token) => createHash('sha256').update(token).digest('hex').slice(0, 12);
+      if (op === 'put' && typeof value === 'string' && value.trim() && value.length <= 8192)
+        return { id: name(vault.put('SECRET_KEY', value)) };
+      if (op === 'restore' && typeof text === 'string' && text && text.length <= 100000)
+        return { text: vault.restore(text) };
+      const rows = vault.list();
+      if (op === 'list') {
+        return {
+          items: rows.map(({ token, kind, expiresAt, uses }) => ({ id: name(token), kind, expiresAt, uses })),
+        };
+      }
+      const matches = rows.filter((row) => name(row.token) === id);
+      if (matches.length !== 1) return failed;
+      const { token } = matches[0];
+      if (op === 'copy') return { token };
+      if (op === 'revoke' || op === 'remove') {
+        vault[op](token);
+        return { ok: true };
+      }
+      if (op === 'request' && ['github-profile', 'openai-models'].includes(service)) {
+        const status = await vault.request(token, service);
+        if (Number.isInteger(status) && status >= 100 && status <= 599) return { status };
+      }
+      return failed;
+    } catch {
+      return failed;
+    }
+  }
   async stop() {
     if (!this.server) return;
     try {
@@ -181,6 +217,7 @@ export class Controller {
       await this.server.close();
       this.server = null;
       this.view.port = null;
+      this.view.detector = false;
     }
   }
   async act(action, data) {
@@ -376,6 +413,7 @@ export class Controller {
       ? await this.local('/policies/sync', 'POST')
       : await this.local('/policies');
     const { queue } = await this.local('/health');
+    v.detector = policy.detector === true;
     v.backlog = queue.pendingCount;
     v.failed = queue.failedCount;
     v.lastSync = iso(policy.lastSyncedAt);

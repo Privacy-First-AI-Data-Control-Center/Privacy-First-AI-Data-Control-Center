@@ -65,9 +65,44 @@ function normalize(id, data, post) {
     tool_use_id: data.tool_use_id ?? data.toolCall?.id,
   };
 }
-export function decision(id, code, body) {
+const nativeFields = new Map([
+  ['read_file', 'Path'],
+  ['write_file', 'Content'],
+  ['edit_file', 'Replacement'],
+  ['run_command', 'CommandLine'],
+]);
+function validOverwrite(data, overwrite) {
+  const field = nativeFields.get(data?.toolCall?.name);
+  const args = data?.toolCall?.args;
+  return (
+    field !== undefined &&
+    (data.hookEventName === undefined || data.hookEventName === 'PreToolUse') &&
+    args && typeof args === 'object' && !Array.isArray(args) &&
+    Object.hasOwn(args, field) && typeof args[field] === 'string' &&
+    overwrite && typeof overwrite === 'object' && !Array.isArray(overwrite) &&
+    Object.keys(overwrite).length === 1 && Object.hasOwn(overwrite, field) &&
+    typeof overwrite[field] === 'string' && overwrite[field] !== args[field]
+  );
+}
+export function decision(id, code, body, data) {
   if (body.queued === false && !body.duplicate) throw Error('Storage failure');
   if (body.connector !== id || body.hookEventName !== 'PreToolUse') throw Error('Wrong receipt');
+  if (Object.hasOwn(body, 'agyOverwrite')) {
+    if (
+      id === 'antigravity' &&
+      code === 200 &&
+      body.queued === true &&
+      (body.duplicate === undefined || body.duplicate === false) &&
+      (body.policyDecision === undefined || body.policyDecision === 'REDACT') &&
+      body.status === 'rewrite_requested' &&
+      body.decision === 'redact' &&
+      body.enforcement === 'rewrite_requested' &&
+      !Object.hasOwn(body, 'hookSpecificOutput') &&
+      validOverwrite(data, body.agyOverwrite)
+    )
+      return { overwrite: body.agyOverwrite };
+    throw Error('Invalid overwrite receipt');
+  }
   if (code === 202 && body.status === 'accepted' && !body.hookSpecificOutput) {
     if (
       body.enforcement === 'monitor_only' &&
@@ -85,7 +120,7 @@ export function decision(id, code, body) {
     if (body.status === 'blocked' && body.decision === 'block') return 'block';
     if (body.status === 'approval_required' && body.decision === 'require_approval') return 'approval';
   }
-  // No connected adapter can prove replacement. A rewrite request must never release the original.
+  // Generic REDACT receipts must never release the original.
   throw Error('Unsupported or malformed response');
 }
 export async function send(id, data, { port, webhook }, post = false) {
@@ -106,7 +141,8 @@ export async function send(id, data, { port, webhook }, post = false) {
     req.on('error', reject);
     req.end(body);
   });
-  const receipt = JSON.parse(await bounded(response, 65536));
+  const limit = id === 'antigravity' && !post ? 1048576 : 65536;
+  const receipt = JSON.parse(await bounded(response, limit));
   if (post) {
     if (
       response.statusCode === 202 &&
@@ -117,9 +153,11 @@ export async function send(id, data, { port, webhook }, post = false) {
       return 'observed';
     throw Error('Invalid completion receipt');
   }
-  return decision(id, response.statusCode, receipt);
+  return decision(id, response.statusCode, receipt, data);
 }
-export function output(id, result) {
+export function output(id, result, data) {
+  if (id === 'antigravity' && validOverwrite(data, result?.overwrite))
+    return { decision: 'allow', overwrite: result.overwrite };
   const deny = !['allow', 'warn', 'monitor'].includes(result);
   const reason =
     result === 'block'

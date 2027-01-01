@@ -154,7 +154,7 @@ test('real loopback listener, scoped presence, consent, repair, revocation and c
   );
   const presence = api.calls.find((c) => c.path === '/agent/presence');
   assert.equal(presence.auth, 'Bearer ' + profile.agentCredential);
-  assert.equal(presence.body.agentVersion, '1.1.0');
+  assert.equal(presence.body.agentVersion, '1.5.0');
   assert.equal(presence.body.tools.find((t) => t.id === 'codex').version, '1.2.3');
   assert(!JSON.stringify(presence.body).includes('private'));
   assert(!JSON.stringify(app.view).includes(profile.webhook));
@@ -219,9 +219,10 @@ test('presence respects listener failed/stale state even with cached policy, rej
     app.local = async (url) =>
       url === '/health'
         ? { queue: { pendingCount: 2, failedCount: 0 } }
-        : { lastSyncedAt: new Date().toISOString(), version, sync };
+        : { lastSyncedAt: new Date().toISOString(), version, sync, detector: sync === 'applied' };
     await assert.rejects(() => app.sync(), /Offline/);
     assert.equal(app.view.sync, sync);
+    assert.equal(app.view.detector, sync === 'applied');
   }
   version = 'private-value';
   await assert.rejects(() => app.sync(), /Offline/);

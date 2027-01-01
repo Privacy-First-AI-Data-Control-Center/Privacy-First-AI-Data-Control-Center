@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const main = new URL('../main.cjs', import.meta.url);
 const load = createRequire(main);
 const settle = () => new Promise((r) => setImmediate(r));
-test('tray hides on close, activates on second launch, quits worker; context isolated', async () => {
+async function shell() {
   assert.ok(existsSync(main), 'Electron main');
   const app = Object.assign(new EventEmitter(), {
     requestSingleInstanceLock: () => true,
@@ -39,6 +39,8 @@ test('tray hides on close, activates on second launch, quits worker; context iso
         send() {},
       });
     }
+    isVisible() { return this.visible; }
+    isMinimized() { return false; }
     show() {
       this.visible = true;
     }
@@ -71,7 +73,9 @@ test('tray hides on close, activates on second launch, quits worker; context iso
     app,
     BrowserWindow,
     Tray,
-    ipcMain: new EventEmitter(),
+    ipcMain: Object.assign(new EventEmitter(), { handle(name, handler) { this[name] = handler; } }),
+    dialog: {},
+    clipboard: { writeText(text) { this.text = text; } },
     Menu: { buildFromTemplate: (v) => v },
     nativeImage: { createFromBitmap: () => ({}) },
   };
@@ -96,6 +100,10 @@ test('tray hides on close, activates on second launch, quits worker; context iso
   });
   await settle();
   await settle();
+  return { exe, child, win, app, tray, electron };
+}
+test('tray hides on close, activates on second launch, quits worker; context isolated', async () => {
+  const { exe, child, win, app, tray } = await shell();
   assert.match(exe, /bin\/node$/);
   assert.equal(child.action, 'boot');
   assert.ok(win.options.webPreferences.sandbox);
@@ -112,4 +120,70 @@ test('tray hides on close, activates on second launch, quits worker; context iso
   await settle();
   assert.equal(child.connected, false);
   assert.equal(app.result, 0);
+});
+
+test('vault IPC requires the visible local main frame and a fresh native decision per sensitive call', async () => {
+  const { win, electron, child } = await shell();
+  const invoke = electron.ipcMain.vault;
+  assert.equal(typeof invoke, 'function');
+  const sender = win.webContents;
+  sender.mainFrame = { url: new URL('../index.html', import.meta.url).href };
+  const event = { sender, senderFrame: sender.mainFrame };
+  const calls = [], prompts = [], views = [];
+  let response = 0;
+  electron.dialog.showMessageBox = async (_, options) => { prompts.push(options); return { response }; };
+  sender.send = (_, view) => views.push(view);
+  child.send = ({ action, data }) => {
+    if (action !== 'vault') return setImmediate(() => child.emit('message', { tools: [] }));
+    calls.push(data.op);
+    const vault = data.op === 'copy' ? { token: 'reference' } : data.op === 'restore' ? { text: 'synthetic' } : { ok: true };
+    setImmediate(() => child.emit('message', { vault }));
+  };
+  const id = '123456abcdef';
+  const call = (op, service) => invoke(event, { op, id, service, text: 'private-input' });
+  await invoke({ ...event, sender: {} }, { op: 'list' });
+  await invoke({ ...event, senderFrame: {} }, { op: 'list' });
+  win.hide();
+  await call('list');
+  win.show();
+  await call('request', 'other');
+  assert.deepEqual(calls, []);
+  assert.equal(prompts.length, 0);
+  await call('remove');
+  assert.deepEqual(calls, []);
+  response = 1;
+  for (const op of ['remove', 'revoke', 'request', 'request']) await call(op, 'github-profile');
+  await call('request', 'openai-models');
+  const restoring = call('restore');
+  electron.ipcMain.emit('action', event, 'refresh');
+  assert.equal((await restoring).text, 'synthetic');
+  await settle();
+  assert.equal(prompts.length, 7);
+  assert.ok(prompts.every(p => p.cancelId === 0 && p.defaultId === 0));
+  assert.doesNotMatch(JSON.stringify([prompts, views]), /private-input|synthetic/);
+  assert.match(JSON.stringify(prompts), /api.github.com\/user/);
+  assert.match(JSON.stringify(prompts), /api.openai.com\/v1\/models/);
+  assert.equal((await call('copy')).token, undefined);
+  assert.equal(electron.clipboard.text, 'reference');
+  assert.deepEqual(calls, ['remove', 'revoke', 'request', 'request', 'request', 'restore', 'copy']);
+});
+
+test('vault page uses memory-only storage; hide invalidates pending approval', async () => {
+  const { win, electron, child } = await shell();
+  const { partition, spellcheck } = win.options.webPreferences;
+  assert.ok(partition && !partition.startsWith('persist:'));
+  assert.equal(spellcheck, false);
+  const sender = win.webContents;
+  sender.mainFrame = { url: new URL('../index.html', import.meta.url).href };
+  let prompted = false;
+  electron.dialog.showMessageBox = async () => {
+    prompted = true;
+    win.emit('hide');
+    return { response: 1 };
+  };
+  const result = await electron.ipcMain.vault({ sender, senderFrame: sender.mainFrame }, {
+    op: 'restore', text: 'masked',
+  });
+  assert.ok(prompted && result.cancelled);
+  assert.equal(child.action, 'boot');
 });

@@ -1,3 +1,4 @@
+import { signals as enforcementSignals, ActivityScope, PrivacyActivity, field, formatAttributeValue } from '../components/PrivacyActivity';
 import {useLocation} from 'react-router-dom';
 import {toolNames} from '../lib/tools';
 import {useRefresh} from '../lib/live';
@@ -71,7 +72,6 @@ const SAFE_ATTRIBUTE_LABELS: Record<string, string> = {
   isSensitivePath: 'Sensitive Path Flag',
   policyName: 'Matched Policy',
   hookEventName: 'Hook Event',
-  categories: 'Detected Categories',
 };
 
 function toIsoBoundary(dateValue: string, boundary: 'start' | 'end'): string | undefined {
@@ -85,46 +85,6 @@ function toIsoBoundary(dateValue: string, boundary: 'start' | 'end'): string | u
   return trimmed;
 }
 
-function formatAttributeValue(attr: EventAttribute): string {
-  if (attr.stringValue !== null && attr.stringValue !== undefined) {
-    return attr.stringValue;
-  }
-  if (attr.numericValue !== null && attr.numericValue !== undefined) {
-    return String(attr.numericValue);
-  }
-  if (attr.booleanValue !== null && attr.booleanValue !== undefined) {
-    return attr.booleanValue ? 'true' : 'false';
-  }
-  return '—';
-}
-
-function field(event:TelemetryEvent,key:string){
- const attr=event.attributes?.find(a=>!a.isSensitive&&!a.isRedacted&&a.attributeKey===key);
- return attr?formatAttributeValue(attr):'';
-}
-function connector(event:TelemetryEvent){
- return field(event,'connector');
-}
-const enforcementSignals:Record<string,string>={
- monitor_only:'Monitoring only',deny_requested:'Denial requested',rewrite_requested:'Rewrite requested',not_attempted:'No enforcement attempted'
-};
-function Decision({event}:{event:TelemetryEvent}){
- const decision=field(event,'policyDecision');
- const reason=field(event,'reasonCode');
- const phase=field(event,'phase');
- const outcome=field(event,'outcome');
- const tool=connector(event);
- const signal=enforcementSignals[field(event,'enforcement')];
- const snapshot=field(event,'policyVersion');
- return <div className="mt-1 space-y-1 text-slate-600">
- <p>{tool&&toolNames[tool]} · {phase==='pre_execution'?'Attempted':phase||'Phase unknown'} · {outcome||'Outcome unreported'}</p>
- {signal&&<p>{signal}</p>}
- {snapshot&&<p>Policy snapshot: {snapshot}</p>}
- {decision&&<><p>Decision: {decision} · {reason||'Reason not supplied'}</p>
- <p>Rule #{field(event,'ruleId')||'—'} · Policy version #{field(event,'policyVersionId')||'—'}</p>
- <p>{decision==='BLOCK'?'Prevention not confirmed. Check the client and review this rule.':decision==='REQUIRE_APPROVAL'?'Check the approval inbox.':decision==='REDACT'?'Check the client; rewriting is not confirmed.':'Review the result in the client.'}</p></>}
- </div>
-}
 interface EventFilters {
   severity: '' | Severity;
   eventType: string;
@@ -144,7 +104,7 @@ const DEFAULT_FILTERS: EventFilters = {
 };
 
 interface EventDetailState {
-  summaryEvent: TelemetryEvent;
+  summaryEvent: TelemetryEvent | null;
   fullEvent: TelemetryEvent | null;
   attributes: EventAttribute[];
   timeline: EventTimeline | null;
@@ -156,7 +116,7 @@ export function EventsPage() {
   const { activeWorkspace, activeWorkspaceId, activeRole } = useWorkspace();
 
   const drill=useLocation().state;
-  const [filters, setFilters] = useState<EventFilters>(()=>drill?.workspace===activeWorkspaceId?{...DEFAULT_FILTERS,deviceId:String(drill.device),tool:String(drill.tool)}:DEFAULT_FILTERS);
+  const [filters, setFilters] = useState<EventFilters>(()=>drill?.workspace===activeWorkspaceId && drill?.device != null ?{...DEFAULT_FILTERS,deviceId:String(drill.device),tool:String(drill.tool ?? '')}:DEFAULT_FILTERS);
   const [page, setPage] = useState<number>(1);
   const [reloadCounter, setReloadCounter] = useState<number>(0);
 
@@ -200,7 +160,15 @@ export function EventsPage() {
     };
   }, [activeWorkspaceId]);
 
-  useRefresh(()=>{if(!loading&&!refreshing)setReloadCounter(c=>c+1)},10000);
+  const [stale, setStale] = useState(!navigator.onLine);
+  useEffect(() => {
+    const pause = () => setStale(true);
+    window.addEventListener('offline', pause);
+    return () => window.removeEventListener('offline', pause);
+  }, []);
+  useRefresh(() => {
+    if (stale || (!loading && !refreshing)) setReloadCounter(c => c + 1);
+  }, 10000);
   // Fetch paginated events + statistics whenever workspace, filters, page, or refresh changes
   useEffect(() => {
     if (!activeWorkspaceId) {
@@ -253,8 +221,10 @@ export function EventsPage() {
       if (eventsRes.status === 'fulfilled') {
         const payload = eventsRes.value;
         try {
-          const rows=Array.isArray(payload.data)?payload.data:[];
-          setEvents(rows.filter(row=>(!filters.tool||connector(row)===filters.tool)&&(!filters.outcome||[field(row,'policyDecision'),field(row,'outcome'),field(row,'phase'),field(row,'enforcement')].includes(filters.outcome))));
+          if (!Array.isArray(payload?.data)) throw new Error();
+          const rows = payload.data;
+          setStale(!navigator.onLine);
+          setEvents(rows.filter(row=>(!filters.tool||field(row, 'connector')===filters.tool)&&(!filters.outcome||[field(row,'policyDecision'),field(row,'outcome'),field(row,'phase'),field(row,'enforcement')].includes(filters.outcome))));
         }catch{
           if(cancelled)return;
           setEvents([]);setError('Unable to verify activity details. Reconnect and refresh.');
@@ -272,9 +242,7 @@ export function EventsPage() {
         );
       }
 
-      if (statsRes.status === 'fulfilled') {
-        setStats(statsRes.value);
-      }
+      setStats(statsRes.status === 'fulfilled' ? statsRes.value : null);
 
       setLoading(false);
       setRefreshing(false);
@@ -302,60 +270,57 @@ export function EventsPage() {
   };
 
   const openEventDetail = useCallback(
-    async (eventItem: TelemetryEvent) => {
+    async (source: TelemetryEvent | string) => {
+      const eventItem = typeof source === 'string' ? null : source;
+      const id = typeof source === 'string' ? source : source.eventId;
       if (!activeWorkspaceId) return;
-      setDetail({
+      const pending: EventDetailState = {
         summaryEvent: eventItem,
         fullEvent: null,
-        attributes: eventItem.attributes ?? [],
+        attributes: eventItem?.attributes ?? [],
         timeline: null,
         loading: true,
         error: null,
-      });
+      };
+      setDetail(pending);
 
       const [eventRes, attrsRes, timelineRes] = await Promise.allSettled([
-        apiClient.events.get(activeWorkspaceId, eventItem.eventId),
-        apiClient.events.attributes(activeWorkspaceId, eventItem.eventId),
-        apiClient.events.timeline(activeWorkspaceId, eventItem.eventId),
+        apiClient.events.get(activeWorkspaceId, id),
+        apiClient.events.attributes(activeWorkspaceId, id),
+        apiClient.events.timeline(activeWorkspaceId, id),
       ]);
 
-      const failures: string[] = [];
+      const partial = [eventRes, attrsRes, timelineRes].some(r => r.status === 'rejected');
       const fullEvent =
         eventRes.status === 'fulfilled' ? eventRes.value : eventItem;
-      if (eventRes.status === 'rejected') {
-        failures.push(getApiErrorMessage(eventRes.reason, 'event metadata'));
-      }
 
       const attributes =
         attrsRes.status === 'fulfilled'
           ? Array.isArray(attrsRes.value)
             ? attrsRes.value
             : []
-          : (fullEvent.attributes ?? []);
-      if (attrsRes.status === 'rejected') {
-        failures.push(getApiErrorMessage(attrsRes.reason, 'attributes'));
-      }
+          : (fullEvent?.attributes ?? eventItem?.attributes ?? []);
 
       const timeline =
         timelineRes.status === 'fulfilled' ? timelineRes.value : null;
-      if (timelineRes.status === 'rejected') {
-        failures.push(getApiErrorMessage(timelineRes.reason, 'timeline'));
-      }
 
-      setDetail({
+      setDetail(current => current !== pending ? current : {
         summaryEvent: eventItem,
         fullEvent,
         attributes,
         timeline,
         loading: false,
-        error:
-          failures.length === 3
-            ? `Could not load full event inspection details: ${failures[0]}`
-            : null,
+        error: partial ? 'Some event details are unavailable.' : null,
       });
     },
     [activeWorkspaceId],
   );
+
+  useEffect(() => {
+    if (drill?.workspace === activeWorkspaceId && typeof drill?.eventId === 'string' && drill.eventId) {
+      void openEventDetail(drill.eventId);
+    }
+  }, [activeWorkspaceId, drill, openEventDetail]);
 
   const hasActiveFilters = useMemo(
     () =>
@@ -397,10 +362,10 @@ export function EventsPage() {
     <div className="space-y-6">
       {activeRole === 'VIEWER' && <ReadOnlyNotice role={activeRole} />}
 
-      {/* Prominent Zero-Leak Telemetry Guarantee Banner */}
+      {/* Prominent Reported event metadata Banner */}
       <div
         role="region"
-        aria-label="Zero-Leak Telemetry Guarantee"
+        aria-label="Reported event metadata"
         className="flex items-start gap-3.5 rounded-xl border border-emerald-200/90 bg-gradient-to-r from-emerald-50/90 via-teal-50/70 to-indigo-50/60 px-4 py-3.5 text-emerald-950 shadow-2xs"
       >
         <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-600/15 text-emerald-700 ring-1 ring-emerald-600/20">
@@ -409,7 +374,7 @@ export function EventsPage() {
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <p className="text-xs font-semibold text-emerald-950">
-              Zero-Leak Telemetry Guarantee
+              Reported event metadata
             </p>
             <Badge variant="success" size="sm">
               <Lock className="h-2.5 w-2.5" />
@@ -418,8 +383,7 @@ export function EventsPage() {
           </div>
           <p className="mt-1 text-xs leading-relaxed text-emerald-900">
             Metadata-only view: raw prompts, source code, file paths, shell commands,
-            and secret values are stripped locally before leaving the developer
-            workstation.
+            and secret values are not intended for this view. Reports do not verify client enforcement.
           </p>
         </div>
       </div>
@@ -615,6 +579,8 @@ export function EventsPage() {
         </div>
 
         <CardContent className="p-0">
+          <div className="px-5 pt-3"><ActivityScope /></div>
+          {stale && <p role="status" className="px-5 py-2 text-xs text-amber-800">Events are stale. Reconnect to refresh.</p>}
           {error && (
             <div className="p-5">
               <ErrorBanner
@@ -658,77 +624,28 @@ export function EventsPage() {
             </div>
           ) : (
             !error && (
-              <div className="overflow-x-auto">
-                <table className="min-w-full divide-y divide-slate-100 text-left text-xs">
-                  <thead className="bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                    <tr>
-                      <th className="px-5 py-3">Timestamp</th>
-                      <th className="px-4 py-3">Severity</th>
-                      <th className="px-4 py-3">Event Type</th>
-                      <th className="px-4 py-3">Sanitized Summary</th>
-                      <th className="px-4 py-3">Device ID</th>
-                      <th className="px-4 py-3">Confidence</th>
-                      <th className="px-5 py-3 text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {events.map((ev) => (
-                      <tr
-                        key={ev.eventId || ev.id}
-                        className="transition-colors hover:bg-slate-50/80"
-                      >
-                        <td className="whitespace-nowrap px-5 py-3.5">
-                          <p className="font-medium text-slate-800">
-                            {formatDateTime(ev.occurredAt)}
-                          </p>
-                          <p className="mt-0.5 text-[11px] text-slate-400">
-                            {formatRelativeTime(ev.occurredAt)}
-                          </p>
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3.5">
-                          <SeverityBadge severity={ev.severity} />
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3.5">
-                          <p className="font-mono text-[11px] font-semibold text-slate-800">
-                            {ev.eventType?.code ?? 'telemetry.event'}
-                          </p>
-                          {ev.eventType?.category && (
-                            <p className="mt-0.5 text-[11px] text-slate-500">
-                              {ev.eventType.category}
-                            </p>
-                          )}
-                        </td>
-                        <td className="max-w-md px-4 py-3.5">
-                          <button
-                            type="button"
-                            onClick={() => void openEventDetail(ev)}
-                            className="text-left font-medium text-slate-900 hover:text-indigo-600"
-                          >
-                            {ev.summary}
-                          </button>
-                          <Decision event={ev}/>
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3.5 font-mono text-[11px] text-slate-600">
-                          Device #{ev.deviceId}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3.5">
-                          <Badge variant="neutral">{ev.confidence || '—'}</Badge>
-                        </td>
-                        <td className="whitespace-nowrap px-5 py-3.5 text-right">
-                          <button
-                            type="button"
-                            onClick={() => void openEventDetail(ev)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-700 transition-colors hover:border-indigo-200 hover:bg-indigo-50"
-                          >
-                            <Eye className="h-3 w-3" />
-                            Inspect
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <ol className="divide-y divide-slate-200 text-xs">
+                {events.map(ev => (
+                  <li key={ev.eventId || ev.id} className="p-4 [overflow-wrap:anywhere] sm:px-5">
+                    <div className="flex flex-wrap items-center gap-2 text-slate-600">
+                      <SeverityBadge severity={ev.severity} />
+                      <span title={formatRelativeTime(ev.occurredAt)}>{formatDateTime(ev.occurredAt)}</span>
+                      <span>Device #{ev.deviceId}</span>
+                      <span>{ev.eventType?.code} · {ev.eventType?.category}</span>
+                      <span>Confidence: {ev.confidence || '—'}</span>
+                      <button type="button" onClick={() => void openEventDetail(ev)}
+                        className="ml-auto inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-2 font-semibold text-indigo-700">
+                        <Eye className="h-3 w-3" /> Inspect
+                      </button>
+                    </div>
+                    <button type="button" onClick={() => void openEventDetail(ev)}
+                      className="mt-2 text-left font-semibold text-slate-900 hover:text-indigo-600">
+                      {ev.summary}
+                    </button>
+                    <PrivacyActivity event={ev} />
+                  </li>
+                ))}
+              </ol>
             )
           )}
         </CardContent>
@@ -805,6 +722,9 @@ export function EventsPage() {
           </button>
         }
       >
+        {detail && !activeDetailEvent && (detail.loading
+          ? <LoadingState compact label="Loading event…" />
+          : <ErrorBanner message="Event unavailable. Refresh and try again." />)}
         {detail && activeDetailEvent && (
           <div className="space-y-5">
             {detail.loading ? (
@@ -853,6 +773,9 @@ export function EventsPage() {
                     )}
                   </div>
                 </div>
+
+                <ActivityScope />
+                <PrivacyActivity event={{ ...activeDetailEvent, attributes: detail.attributes }} />
 
                 {/* Ingestion Timeline & Schema Version */}
                 <div className="rounded-xl border border-slate-200 bg-white p-4">

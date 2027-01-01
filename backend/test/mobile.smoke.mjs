@@ -1,5 +1,5 @@
 import { fork, execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright-core';
@@ -26,7 +26,7 @@ const server = stack
     });
 await server?.listen();
 let browser, page, worker, home;
-const invoke = (action) =>
+const invoke = (action, data) =>
   new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(Error('worker timeout')), 18000);
     worker.once('message', (reply) => {
@@ -34,7 +34,7 @@ const invoke = (action) =>
       if (reply.error) reject(Error(reply.error));
       else resolve(reply);
     });
-    worker.send({ action });
+    worker.send({ action, data });
   });
 let stage = 'launch';
 try {
@@ -99,10 +99,11 @@ try {
     assert.ok(stack && process.env.PFAI_ISOLATED_BUS === 'yes');
     stage = 'packaged boot';
     home = mkdtempSync(join(tmpdir(), 'qa-'));
+    symlinkSync('/bin/false', join(home,'gemini')); // Discovery only, never executed
     const env = {
       HOME: home,
       TMPDIR: home,
-      PATH: '/usr/bin:/bin',
+      PATH: home+':/usr/bin:/bin',
       XDG_RUNTIME_DIR: home,
       DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
     };
@@ -174,6 +175,12 @@ try {
     assert.equal(rows.length, 1);
     assert.equal(rows[0].version, synced.version);
     assert.equal(rows[0].tools.length, 6);
+    assert.equal(rows[0].detector,true);
+    stage='packaged activity setup';
+    await invoke('preview',['gemini-cli']);
+    await invoke('configure',['gemini-cli']);
+    await post(`/workspaces/${ws.id}/policy`,{name:'Synthetic protected file', status:'ACTIVE',rules:[{ruleType:'EVENT_TYPE',condition:{toolNames:['Read'],filePatterns:['.env'],connectors:['gemini-cli']},effect:'BLOCK',position:0,enabled:true}]},accessToken);
+    assert.equal((await invoke('refresh')).sync,'applied');
     assert.equal((await invoke('repair')).connection, 'Online');
     console.log(
       'PASS: packaged Linux worker QR generation, enrollment, heartbeat, six inventory entries, policy acknowledgement, keyring restore',
@@ -194,6 +201,33 @@ try {
   stage = 'device';
   await page.getByText('View devices', { exact: true }).click();
   await page.getByText(deviceName, { exact: true }).first().waitFor();
+  if(worker){
+    stage='live dashboard';
+    await page.getByRole('button',{name:'Open navigation menu'}).click();
+    await page.getByRole('link',{name:'Overview',exact:true}).click();
+    await page.getByText(/All activity/).first().waitFor();
+    const hook=(phase,name,input,id)=>JSON.parse(execFileSync(resolve(bundle,'bin/node'),[resolve(bundle,'connected/bridge.mjs'),join(home,'.local/share/privacy-first-agent'),'gemini-cli',phase],{input:JSON.stringify({tool_name:name,tool_input:input,session_id:'qa',tool_use_id:id}),timeout:8500,stdio:['pipe','pipe','ignore']}));
+    stage='allowed audit and completion';
+    const input={file_path:'notes.txt',content:'Send mail to sample.user@example.com'};
+    assert.equal(hook('pre','Write',input,'qa1').decision,'allow');
+    hook('post','Write',input,'qa1');
+    stage='sensitive path denial';
+    assert.equal(hook('pre','Read',{file_path:'.env'},'qa2').decision,'deny');
+    assert.equal(hook('pre','Read',{file_path:'README.md'},'qa3').decision,'allow');
+    stage='live update';
+    await page.getByText(/Model findings: [1-9].*EMAIL/i).first().waitFor({timeout:45000});
+    await page.getByText(/Audit masks: [1-9]/).first().waitFor();
+    await page.getByText(/Decision: BLOCK/).first().waitFor({timeout:25000});
+    stage='stored activity';
+    const list=await (await fetch(api+`/workspaces/${ws.id}/events`,{headers:{Authorization:'Bearer '+accessToken}})).json();
+    assert.equal(list.meta.total,4);
+    const fields=list.data.map(e=>Object.fromEntries(e.attributes.map(a=>[a.attributeKey,a.stringValue??a.numericValue??a.booleanValue])));
+    assert.ok(fields.every(f=>f.modelStatus==='onnx'));
+    assert.ok(fields.some(f=>f.pathClass==='ENV_FILE'&&f.enforcement==='deny_requested'));
+    assert.ok(fields.some(f=>f.phase==='completed'&&f.auditMaskCount>0));
+    assert.ok(!/sample.user|notes.txt|README.md/.test(JSON.stringify(list)+await page.locator('body').innerText()));
+    console.log('PASS: 4 packaged bridge events, real ONNX, audit masks, synthetic .env denial, live dashboard and private API');
+  }
   console.log(
     'PASS',
     browser.version(),

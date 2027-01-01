@@ -1,3 +1,4 @@
+import type {Report} from '../../events/model-audit.js';
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_MAX_CHARS } from '../../privacy/detection/detector.interface.js';
 import { z } from 'zod';
@@ -99,6 +100,11 @@ export class ClaudeCodeHookHandler {
     this.eventProcessor = options.eventProcessor ?? new EventProcessor();
   }
 
+  public contentSensitive(text:string):boolean {
+    return this.eventProcessor.inspectRules({content:text}).length>0 ||
+      this.eventProcessor.getPrivacyPipeline().inspect({text,fieldKind:'tool_argument'}).detections.length>0;
+  }
+
   public inspectionContext(payload: ClaudeCodeHookPayload, connector: ConnectorSlug) {
     if (payload.hook_event_name !== 'PreToolUse') return {};
     const input = payload.tool_input ?? {};
@@ -125,6 +131,7 @@ export class ClaudeCodeHookHandler {
     payload: ClaudeCodeHookPayload,
     connectorSlug: ConnectorSlug = 'claude-code',
     policyEvaluation?: PolicyEvaluationResult,
+    audit?:Report,
   ): Promise<HookReceiptResult> {
     const receiptId = randomUUID();
     const receivedAt = new Date().toISOString();
@@ -151,6 +158,7 @@ export class ClaudeCodeHookHandler {
       }
     }
 
+    if(audit)mappedEvent.metadata=projectSafeMetadata({...mappedEvent.metadata,...audit});
     const { normalizedEvent, queueResult } =
       this.eventProcessor.processMappedEvent(mappedEvent, payload);
 

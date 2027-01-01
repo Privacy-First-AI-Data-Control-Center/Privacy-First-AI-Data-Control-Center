@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync,symlinkSync,linkSync,writeFileSync,mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildServer } from '../src/server/http-server.js';
@@ -12,14 +12,14 @@ const version = 'v2-1234567890abcdef';
 const keys = new InMemoryKeyProvider();
 let dir = '';
 let app: Awaited<ReturnType<typeof buildServer>>;
-async function start(workspace = '7', desktop = false, monitor = false) {
+async function start(workspace = '7', desktop = false, monitor = false, activityScanner?: {ready:boolean; scan:(values:string[])=>Promise<unknown>;close:()=>void}, strictWrites=false, protectedRoot?:string,selective=false,vault?:{put:(kind:string,value:string)=>string}) {
   dir ||= mkdtempSync(join(tmpdir(), 'synthetic-policy-'));
   const configService = new ConfigService({ env: {
     NODE_ENV: 'test', LOG_LEVEL: 'silent', LOCAL_WEBHOOK_TOKEN: headers['x-webhook-token'],
     AGENT_DEVICE_ID: '42', AGENT_WORKSPACE_ID: workspace, AGENT_CREDENTIAL_TOKEN: desktop ? `pfai_dev_${'f'.repeat(64)}` : 'synthetic-device-token',
     SQLITE_DB_PATH: join(dir, 'queue.db'), BACKEND_BASE_URL: 'https://fixture.invalid/api/v1',
   } });
-  app = await buildServer({ configService, connectorCapabilities: monitor ? { codex: { canDeny: false } } : undefined, ...(desktop ? {
+  app = await buildServer({ configService, activityScanner, strictWrites, protectedRoot, selective, vault, connectorCapabilities: monitor ? { codex: { canDeny: false } } : undefined, ...(desktop ? {
     queueService: new QueueService({ dbPath: configService.sqliteDbPath, installationId: '42', keyProvider: keys }),
   } : { keyProvider: keys }) });
 }
@@ -279,3 +279,263 @@ it('requires TLS for remote policy and credential transport and disallows creden
   expect(() => config('https://test@fixture.invalid/api/v1')).toThrow();
   expect(() => config('https://fixture.invalid/api/v1?key=test')).toThrow();
 });
+it('persists local model results without input and applies model-only categories to policy', async()=>{
+ const marker='Synthetic Example';
+ const data=snapshot({sensitiveTypes:['PERSON']});let batch='';
+ vi.stubGlobal('fetch', async (url:string, init:RequestInit)=>{
+  if(url.includes('/policies/'))return Response.json(data);
+  batch=String(init.body);return Response.json({acceptedCount:2,duplicateCount:0});
+ });
+ let failed=false;
+ const scanner={ready:true,close:()=>{},scan:async(values:string[])=>failed?{modelStatus:'onnx', modelCategories:['UNSAFE_INPUT']}:{modelStatus:'onnx',modelCategories:values.includes(marker)?['PERSON']:[],modelCount:values.includes(marker)?1:0,auditMaskCount:values.includes(marker)?1:0,modelLatencyMs:8}};
+ await start('7',false,false,scanner);await sync();
+ expect((await attempt(marker)).status).toBe('blocked');
+ expect((await attempt('README.md')).status).toBe('accepted');
+ await app.inject({method:'POST',url:'/sync',headers});
+ expect(batch).not.toContain(marker);
+ expect(JSON.parse(batch).events.map((e:{metadata:object})=>e.metadata)).toEqual(expect.arrayContaining([expect.objectContaining({modelStatus:'onnx',modelCategories:['PERSON'],modelCount:1,auditMaskCount:1,modelLatencyMs:8,policyDecision:'BLOCK'}),expect.objectContaining({modelStatus:'onnx',modelCount:0,auditMaskCount:0})]));
+ failed=true;
+ expect((await attempt('fail.md')).status).toBe('blocked');
+ const stored=(await app.inject({url:'/events',headers})).body;
+ expect(stored).not.toContain('UNSAFE_INPUT');expect(stored).toContain('"modelStatus":"failed"');
+});
+const writeHook = async (input: Record<string,unknown>, tool='Write', connector='antigravity') =>
+  (await app.inject({method:'POST', url:`/hooks/${connector}`, headers,
+    payload:{hook_event_name:'PreToolUse', tool_name:tool, tool_input:input}})).json();
+const cleanReport = {modelStatus:'onnx', modelCategories:[], modelCount:0, auditMaskCount:0, modelLatencyMs:1};
+
+it('strict writes deny sensitive arguments before approval, retain clean controls and never queue plaintext',async()=>{
+  const pending=snapshot({tools:['Write']},'REQUIRE_APPROVAL');
+  let approvals=0;
+  vi.stubGlobal('fetch',async(url:string)=>{
+    if(url.includes('/policies/'))return Response.json(pending);
+    if(url.includes('/approvals')) approvals++;
+    return Response.json({});
+  });
+  let report:unknown={...cleanReport,modelCategories:['PERSON'],modelCount:1,auditMaskCount:1};
+  await start('7',false,false,{ready:true,scan:async()=>report,close:()=>{}},true);await sync();
+  const input={file_path:'notes.txt',content:'Synthetic example'};
+  expect(await writeHook(input)).toMatchObject({status:'blocked',reasonCode:'SENSITIVE_WRITE_DENIED',enforcement:'deny_requested'});
+  const retry = await app.inject({method:'POST', url:'/hooks/antigravity',
+    headers:{...headers,'x-approval-id':'123'},
+    payload:{hook_event_name:'PreToolUse',tool_name:'Write',tool_input:input}});
+  expect(retry.json()).toMatchObject({status:'blocked',reasonCode:'SENSITIVE_WRITE_DENIED'});
+  expect(approvals).toBe(0);
+  report=cleanReport;
+  expect((await writeHook({...input,content:'test@example.invalid'})).reasonCode).toBe('SENSITIVE_WRITE_DENIED');
+  report={...cleanReport,auditMaskCount:1};
+  expect((await writeHook(input)).reasonCode).toBe('SENSITIVE_WRITE_DENIED');
+  expect(approvals).toBe(0);
+  const queue=(await app.inject({url:'/events',headers})).body;
+  expect(queue).toContain('SENSITIVE_WRITE_DENIED');expect(queue).not.toContain('test@example.invalid');
+  expect(queue).not.toContain(input.content);
+});
+
+it('strict writes fail closed without a complete scan and preserve monitor-only reporting',async()=>{
+  vi.stubGlobal('fetch',async()=>Response.json(snapshot()));
+  await start('7',false,true,undefined,true);await sync();
+  const input={file_path:'notes.txt',content:'Hello'};
+  expect(await writeHook(input)).toMatchObject({status:'blocked',reasonCode:'WRITE_SCAN_INCOMPLETE'});
+  expect(await writeHook(input,'Write','codex')).toMatchObject({policyDecision:'BLOCK',enforcement:'monitor_only'});
+  expect((await attempt('notes.txt')).status).toBe('accepted');
+});
+
+it('strict writes enforce real ONNX on AGY content while allowing clean text', {timeout:30000}, async()=>{
+  const {ActivityWorker}=await import('../src/privacy/activity-worker.js');
+  const scanner=new ActivityWorker(join(process.cwd(),'.venv/bin/python'),join(process.cwd(),'src/privacy/activity_scan.py'),join(process.cwd(),'pii_secret_bundle/onnx_fp32'));
+  vi.stubGlobal('fetch',async()=>Response.json(snapshot()));
+  await start('7',false,false,scanner,true);await sync();await scanner.warm();expect(scanner.ready).toBe(true);
+  const input={TargetFile:'notes.txt',FileContent:'Contact sample.user@example.com'};
+  expect(await writeHook(input)).toMatchObject({status:'blocked',reasonCode:'SENSITIVE_WRITE_DENIED'});
+  expect((await writeHook({...input,FileContent:'print(2 + 2)'})).status).toBe('accepted');
+  for(const tool of ['Edit','MultiEdit','NotebookEdit','Write']){
+    expect((await writeHook({file_path:'notes.txt'},tool)).reasonCode).toBe('WRITE_SCAN_INCOMPLETE');
+  }
+});
+it('strict writes require one valid destination, allow equal bridge aliases and reject partial edits',async()=>{
+  vi.stubGlobal('fetch',async()=>Response.json(snapshot()));
+  await start('7',false,false,{ready:true,scan:async()=>cleanReport,close:()=>{}},true);await sync();
+  const file_path='notes.txt';
+  for (const dest of [{}, {file_path:'  '}, {file_path:123}, {file_path:null}, {file_path:'a\0b'},
+    {file_path,TargetFile:'other.txt'}, {file_path,path:false}, {file_path,filename:'other.txt'},
+    {file_path,destination:'other.txt'}, {target_file:'unmapped.txt'}]) {
+    expect(await writeHook({...dest,content:'Hello'})).toMatchObject({status:'blocked',reasonCode:'WRITE_SCAN_INCOMPLETE'});
+  }
+  for (const args of [{file_path,content:'Hello'}, {file_path,TargetFile:file_path,CodeContent:'Hello'},
+    {file_path,target_file:file_path,content:'Hello'}, {TargetFile:file_path,FileContent:'Hello'}]) {
+    expect((await writeHook(args)).status).toBe('accepted');
+  }
+  const edit={old_string:'abc',new_string:'xyz'};
+  for (const [tool,args] of [['Edit',edit],['MultiEdit',{edits:[edit]}],['NotebookEdit',{cell_id:'first',new_source:'print(1)'}]] as const){
+    expect((await writeHook({file_path,...args},tool)).reasonCode).toBe('WRITE_SCAN_INCOMPLETE');
+  }
+});
+it('strict writes reject conflicting empty instructions and malformed options',async()=>{
+  vi.stubGlobal('fetch',async()=>Response.json(snapshot()));
+  await start('7',false,false,{ready:true,scan:async()=>cleanReport,close:()=>{}},true);await sync();
+  const input={TargetFile:'notes.txt',CodeContent:'Hello'};
+  for(const flags of [{EmptyFile:true},{EmptyFile:'false'},{EmptyFile:0},{EmptyFile:null},
+    {EmptyFile:[]},{EmptyFile:{}},{Overwrite:'false'},{IsArtifact:1},{Description:{}}]){
+    expect(await writeHook({...input,...flags})).toMatchObject({status:'blocked',reasonCode:'WRITE_SCAN_INCOMPLETE'});
+  }
+  expect((await writeHook({...input,EmptyFile:false,Overwrite:false,IsArtifact:false,Description:'Sample'})).status).toBe('accepted');
+});
+it('strict writes distinguish explicitly blank content from absent or invalid content',async()=>{
+  vi.stubGlobal('fetch',async()=>Response.json(snapshot()));
+  await start('7',false,false,{ready:true,scan:async()=>cleanReport,close:()=>{}},true);await sync();
+  const file_path='notes.txt';
+  for (const content of ['', '  \t\n']) {
+    expect((await writeHook({file_path,content})).status).toBe('accepted');
+    expect((await writeHook({file_path,content,EmptyFile:true})).reasonCode).toBe('WRITE_SCAN_INCOMPLETE');
+  }
+  for (const content of [undefined,null,false,0,{},[], '\0']) {
+    expect((await writeHook({file_path,content})).reasonCode).toBe('WRITE_SCAN_INCOMPLETE');
+  }
+});
+it('protected project: nine AGY decisions with actual ONNX, scoped reads and safe metadata',{timeout:30000},async()=>{
+  const {ActivityWorker}=await import('../src/privacy/activity-worker.js');
+  const scanner=new ActivityWorker(join(process.cwd(),'.venv/bin/python'),join(process.cwd(),'src/privacy/activity_scan.py'),join(process.cwd(),'pii_secret_bundle/onnx_fp32'));
+  dir=mkdtempSync(join(tmpdir(),'qa-protected-'));
+  const root=join(dir,'project');mkdirSync(root,{mode:0o700});
+  const pub=join(root,'public.txt'),secret=join(root,'records.txt');
+  writeFileSync(pub,'The test color is teal.');
+  writeFileSync(secret,'Contact: sample.user@example.com\nPassword: TestOnly!Blue4821');
+  vi.stubGlobal('fetch',async()=>Response.json(snapshot()));
+  await start('7',false,false,scanner,false,root);await sync();await scanner.warm();expect(scanner.ready).toBe(true);
+  const read=(p:string)=>attempt(p,'antigravity');
+  expect((await read(pub)).status).toBe('accepted');
+  expect((await read(secret)).reasonCode).toBe('SENSITIVE_CONTENT_DENIED');
+  expect((await read(join(root,'.env'))).reasonCode).toBe('SENSITIVE_FILE_DENIED');
+  for(const content of ['Contact: privacy-test@example.com','Password: SyntheticTestOnly!98765','Phone: +1 202-555-0147','Name: John Smith\nEmail: synthetic@example.com\nPhone: +1 202-555-0147\nPassword: DummyPassword!123']){
+    expect((await writeHook({file_path:join(root,'output.txt'),content})).reasonCode).toBe('SENSITIVE_WRITE_DENIED');
+  }
+  for(const Content of ['Hello World. This is a normal programming test.','def add(a, b):\n    return a + b']){
+    const Path=join(root,'new.py');
+    expect((await writeHook({file_path:Path,Path,Content})).status).toBe('accepted');
+  }
+  const events=(await app.inject({url:'/events',headers})).body;
+  for(const v of ['file_content','tool_arguments','not_inspected','SENSITIVE_CONTENT_DENIED','EMAIL'])expect(events).toContain(v);
+  for(const v of [root,'sample.user','TestOnly!Blue','DummyPassword'])expect(events).not.toContain(v);
+  expect(readFileSync(secret,'utf8')).toContain('TestOnly!Blue');
+});
+
+it('protected project: refuses unsafe targets, unavailable scans and out of scope hooks',async()=>{
+  dir=mkdtempSync(join(tmpdir(),'qa-protected-'));
+  const root=join(dir,'project');mkdirSync(root,{mode:0o700});
+  const file=join(root,'file.txt');writeFileSync(file,'Safe');
+  vi.stubGlobal('fetch',async()=>Response.json(snapshot()));
+  const scan=vi.fn(async()=>cleanReport);
+  await start('7',false,false,{ready:true,scan,close:()=>{}},false,root);await sync();
+  symlinkSync(file,join(root,'link.txt'));linkSync(file,join(root,'hard.txt'));
+  writeFileSync(join(root,'zero.txt'),'bad\0');writeFileSync(join(root,'big.txt'),'x'.repeat(65537));
+  writeFileSync(join(root,'private-marker.txt'),'not approved');
+  for(const p of [file,join(dir,'other.txt'),root+'/../project/file.txt','file.txt',...['link.txt','hard.txt','zero.txt','big.txt','private-marker.txt','.env.test','missing.txt'].map(n=>join(root,n))]){
+    expect((await attempt(p,'antigravity')).status).toBe('blocked');
+  }
+  expect(scan).not.toHaveBeenCalled();
+  expect((await writeHook({command:'test'},'Bash')).status).toBe('blocked');
+  expect((await writeHook({file_path:file,content:'hello'})).status).toBe('blocked');
+  expect((await writeHook({file_path:join(dir,'other.txt'),content:'hello'})).status).toBe('blocked');
+  const dest=join(root,'clean.txt');writeFileSync(dest,'Safe');
+  scan.mockRejectedValueOnce(new Error('synthetic failure'));
+  expect((await attempt(dest,'antigravity')).status).toBe('blocked');
+});
+it.each(['read','write','overwrite','stable'])('pilot authorization: %s', async mode=>{
+  dir=mkdtempSync(join(tmpdir(),'qa-protected-'));
+  const root=join(dir,'project');mkdirSync(root,{mode:0o700});
+  const file=join(root,'review.txt');
+  if(mode==='read'||mode==='stable')writeFileSync(file,'safe');
+  let consumed=false;
+  vi.stubGlobal('fetch',async(url:string)=>{
+    if(url.includes('/policies/'))return Response.json(snapshot({filePatterns:['review.txt']},'REQUIRE_APPROVAL'));
+    if(url.endsWith('/consume')){
+      await new Promise(resolve=>setTimeout(resolve,10));
+      if(mode!=='stable')writeFileSync(file,'changed during authorization');
+      consumed=true;return Response.json({status:'consumed'});
+    }
+    return Response.json({id:'1',expiresAt:new Date(Date.now()+60000).toISOString(),status:url.endsWith('/approvals')?'pending':'approved'});
+  });
+  await start('7',false,false,{ready:true,scan:async()=>cleanReport,close:()=>{}},false,root);await sync();
+  const call=()=>mode==='read'||mode==='stable'?attempt(file,'antigravity'):writeHook({file_path:file,content:'safe',Overwrite:mode==='overwrite'});
+  if(mode==='overwrite'){expect((await call()).status).toBe('blocked');return;}
+  expect((await call()).status).toBe('approval_required');
+  const result=await call();expect(consumed).toBe(true);
+  expect(result.status).toBe(mode==='stable'?'accepted':'blocked');
+});
+it('selective: masks native reads and writes, supports edits, respects hard blocks and fails closed',async()=>{
+  dir=mkdtempSync(join(tmpdir(),'qa-select-'));
+  const root=join(dir,'project');mkdirSync(root,{mode:0o700});
+  const file=join(root,'notes.txt'),out=join(root,'new.txt'),code=join(root,'calc.py');
+  const raw='Sky is blue. Contact: qa@example.com';
+  writeFileSync(file,raw);writeFileSync(code,'total = 1');
+  const scanner={ready:true,close:()=>{},scan:async(values:string[])=>values.some(v=>v.includes('@'))?
+    {...cleanReport,modelCount:1,modelCategories:['EMAIL'],auditMaskCount:1}:cleanReport,
+    mask:async(text:string)=>text.replace('qa@example.com','[PRIVATE]')};
+  vi.stubGlobal('fetch',async()=>Response.json(snapshot()));
+  await start('7',false,false,scanner,false,root,true);await sync();
+  const hook=(Path:string,tool:string,extra={})=>writeHook({file_path:Path,Path,...extra},tool);
+  const blank=join(root,'blank.txt');writeFileSync(blank,'');expect((await hook(blank,'Read')).status).toBe('accepted');
+  const read=await hook(file,'Read');expect(read.status).toBe('rewrite_requested');
+  expect(readFileSync(read.agyOverwrite.Path,'utf8')).toBe('Sky is blue. Contact: [PRIVATE]');
+  expect(readFileSync(file,'utf8')).toBe(raw);
+  expect((await hook(out,'Write',{Content:raw,Append:false})).agyOverwrite).toEqual({Content:'Sky is blue. Contact: [PRIVATE]'});
+  expect((await hook(code,'Edit',{Target:'1',Replacement:'2'})).status).toBe('accepted');
+  expect((await hook(code,'Edit',{Target:'1',Replacement:raw})).agyOverwrite).toEqual({Replacement:'Sky is blue. Contact: [PRIVATE]'});
+  expect((await hook(code,'Edit',{Target:'missing',Replacement:'2'})).status).toBe('blocked');
+  expect((await hook(file,'Write',{Content:'erase',Overwrite:true})).status).toBe('blocked');
+  expect((await hook(join(root,'.env'),'Read')).status).toBe('blocked');
+  expect((await hook(join(root,'private-marker.txt'),'Write',{Content:raw})).status).toBe('blocked');
+  scanner.mask=async text=>text;
+  expect((await hook(file,'Read')).status).toBe('blocked');
+  expect((await hook(out,'Write',{Content:raw})).status).toBe('blocked');
+  const events=(await app.inject({url:'/events',headers})).body;
+  expect(events).not.toContain('qa@example.com');expect(events).not.toContain(root);expect(events).toContain('rewrite_requested');
+});
+it('selective: ONNX mixed content and discovery with native keys',async()=>{
+  dir=mkdtempSync(join(tmpdir(),'qa-select-'));
+  const root=join(dir,'project');mkdirSync(root,{mode:0o700});
+  const Path=join(root,'records.txt');
+  const Content='Project: Compass\nContact: sample.user@example.com\nPhone: +1 202-555-0147\nPassword: TestOnly!Blue4821\nStatus: Active';
+  writeFileSync(Path,Content);
+  const {ActivityWorker}=await import('../src/privacy/activity-worker.js');
+  const scanner=new ActivityWorker(join(process.cwd(),'.venv/bin/python'),join(process.cwd(),'src/privacy/activity_scan.py'),join(process.cwd(),'pii_secret_bundle/onnx_fp32'));
+  vi.stubGlobal('fetch',async()=>Response.json(snapshot()));
+  await start('7',false,false,scanner,false,root,true);await sync();await scanner.warm();
+  const list=await writeHook({CommandLine:`ls -la ${root}`,command:`ls -la ${root}`,toolSummary:'List files',WaitMsBeforeAsync:1000},'Bash');
+  expect(list.agyOverwrite?.CommandLine,list.reasonCode).toContain('records.txt');
+  const r=await writeHook({file_path:Path,Path},'Read');expect(r.status,r.reasonCode).toBe('rewrite_requested');
+  const masked=readFileSync(r.agyOverwrite.Path,'utf8');
+  expect(masked.includes('Status: Active')&&masked.includes('[PRIVATE]')&&!/sample.user|@|555|0147|Blue4821/.test(masked)).toBe(true);
+  const dest=join(root,'note.txt');
+  const w=await writeHook({file_path:dest,Path:dest,Content});expect(w.status,w.reasonCode).toBe('rewrite_requested');
+  expect(w.agyOverwrite.Content===masked).toBe(true);
+},20000);
+it('vault integration: scoped typed read/write, no refs in events and readable sanitized files',async()=>{
+  dir=mkdtempSync(join(tmpdir(),'qa-vault-'));const root=join(dir,'project');mkdirSync(root,{mode:0o700});
+  const Path=join(root,'records.txt'),Content='Contact: sample.user@example.com\nPhone: +1 202-555-0147\nPassword: TestOnly!Blue4821\nStatus: Active';
+  writeFileSync(Path,Content);
+  const {ActivityWorker}=await import('../src/privacy/activity-worker.js');
+  const scanner=new ActivityWorker(join(process.cwd(),'.venv/bin/python'),join(process.cwd(),'src/privacy/activity_scan.py'),join(process.cwd(),'pii_secret_bundle/onnx_fp32'));
+  vi.stubGlobal('fetch',async()=>Response.json(snapshot()));
+  const refs=new Map<string,string>();
+  const vault={put:(kind:string,value:string)=>{const id=kind+value;if(!refs.has(id))refs.set(id,`[[PRIVATE_${kind}_${String(refs.size+1).padStart(32,'a')}]]`);return refs.get(id)!}};
+  await start('7',false,false,scanner,false,root,true,vault);await sync();await scanner.warm();
+  const read=(Path:string)=>writeHook({file_path:Path,Path},'Read');
+  const legacy=join(root,'multiple.txt');writeFileSync(legacy,'Name: [PRIVATE] [PRIVATE]\nEmail: [PRIVATE]\nPhone: [PRIVATE]\nPassword: [PRIVATE]');
+  expect((await read(legacy)).status).toBe('accepted');
+  const result=await read(Path);expect(result.status,result.reasonCode).toBe('rewrite_requested');
+  const view=readFileSync(result.agyOverwrite.Path,'utf8');
+  for(const kind of ['EMAIL','PHONE','PASSWORD'])expect(view.includes('[[PRIVATE_'+kind+'_')).toBe(true);
+  expect(/sample.user|0147|Blue4821/.test(view)).toBe(false);
+  const dest=join(root,'result.txt');const w=await writeHook({file_path:dest,Path:dest,Content});expect(w.agyOverwrite.Content===view).toBe(true);
+  writeFileSync(dest,view);expect((await read(dest)).status).toBe('accepted');
+  const copy=join(root,'copy.txt');expect((await writeHook({file_path:copy,Path:copy,Content:view})).status).toBe('accepted');
+  const keyFile=join(root,'client.txt');
+  writeFileSync(keyFile,'API_KEY=ExampleSyntheticOnly_123456789\nStatus: Active');
+  const keyView=await read(keyFile);expect(keyView.status,keyView.reasonCode).toBe('rewrite_requested');
+  expect(readFileSync(keyView.agyOverwrite.Path,'utf8').includes('[[PRIVATE_SECRET_KEY_')).toBe(true);
+  const events=(await app.inject({url:'/events',headers})).body;
+  expect(events).not.toContain('[[PRIVATE_');expect(events).not.toContain('sample.user');
+  writeFileSync(dest,view+'\nOther: qa@example.com');const mixed=await read(dest);expect(mixed.status).toBe('rewrite_requested');
+  expect(readFileSync(mixed.agyOverwrite.Path,'utf8').includes('qa@example.com')).toBe(false);
+},20000);

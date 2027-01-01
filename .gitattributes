@@ -1,0 +1,3 @@
+local-agent/pii_secret_bundle/onnx_fp32/*.json -text -diff
+local-agent/pii_secret_bundle/onnx_fp32/spm.model -text -diff
+local-agent/pii_secret_bundle/onnx_fp32/model.onnx filter=lfs diff=lfs merge=lfs -text

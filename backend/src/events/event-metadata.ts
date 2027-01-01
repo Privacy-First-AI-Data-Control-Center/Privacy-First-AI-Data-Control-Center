@@ -15,8 +15,28 @@ const tools = [
   'WebSearch',
   'unknown_tool',
 ];
+export const MODEL_CATEGORIES = [
+  'AUTH_TOKEN',
+  'EMAIL',
+  'FINANCIAL_ID',
+  'GOV_ID',
+  'LOCATION',
+  'NETWORK_ID',
+  'PASSWORD',
+  'PERSON',
+  'PHONE',
+  'PRIVATE_KEY',
+  'SECRET_KEY',
+];
 export const CODES = {
-  enforcement: ['deny_requested', 'monitor_only', 'not_attempted', 'rewrite_requested'],
+  inspectionScope: ['file_content', 'tool_arguments', 'not_inspected'],
+  modelStatus: ['onnx', 'rules_only', 'failed', 'skipped'],
+  enforcement: [
+    'deny_requested',
+    'monitor_only',
+    'not_attempted',
+    'rewrite_requested',
+  ],
   phase: ['pre_execution', 'completed', 'failed'],
   operation: ['read', 'write', 'edit', 'search', 'execute', 'network', 'tool'],
   pathClass: [
@@ -52,6 +72,11 @@ export const CODES = {
   reasonCode: [
     'NO_MATCH',
     'SENSITIVE_FILE_DENIED',
+    'SENSITIVE_WRITE_DENIED',
+    'WRITE_SCAN_INCOMPLETE',
+    'SENSITIVE_CONTENT_DENIED',
+    'READ_SCAN_INCOMPLETE',
+    'STRICT_SCOPE_DENIED',
     'DANGEROUS_COMMAND_DENIED',
     'SECRET_REDACTED',
     'APPROVAL_REQUIRED',
@@ -64,7 +89,14 @@ export const CODES = {
     'POLICY_MATCH_WARNED',
   ],
 
-  connector: ['claude-code', 'gemini-cli', 'cursor', 'antigravity', 'codex', 'hermes'],
+  connector: [
+    'claude-code',
+    'gemini-cli',
+    'cursor',
+    'antigravity',
+    'codex',
+    'hermes',
+  ],
   tool: tools,
   toolName: tools,
   hookEventName: [
@@ -111,7 +143,10 @@ const categories = new Set([
   'BASE64_SECRET',
   ...CODES.pathClass,
 ]);
-const maxima = {
+export const maxima = {
+  modelCount: 10000,
+  auditMaskCount: 10000,
+  modelLatencyMs: 60000,
   contentByteLength: 100000000,
   editCount: 10000,
   offset: 100000000,
@@ -140,17 +175,28 @@ export function project(input: Record<string, unknown>, summary = '') {
     suffix.pop();
     safe.policyVersion = version;
   }
-  if (typeof input.policyVersion === 'string' && POLICY_VERSION.test(input.policyVersion))
+  if (
+    typeof input.policyVersion === 'string' &&
+    POLICY_VERSION.test(input.policyVersion)
+  )
     safe.policyVersion = input.policyVersion;
   const enforcement = suffix.at(-1);
-  if (enforcement && CODES.enforcement.includes(enforcement)) safe.enforcement ??= enforcement;
+  if (enforcement && CODES.enforcement.includes(enforcement))
+    safe.enforcement ??= enforcement;
   for (const key of ['policyId', 'policyVersionId', 'ruleId']) {
     const n = input[key];
-    if (typeof n === 'number' && Number.isInteger(n) && n > 0 && n <= 2147483647) safe[key] = n;
+    if (
+      typeof n === 'number' &&
+      Number.isInteger(n) &&
+      n > 0 &&
+      n <= 2147483647
+    )
+      safe[key] = n;
   }
   for (const [key, max] of Object.entries(maxima)) {
     const n = input[key];
-    if (typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= max) safe[key] = n;
+    if (typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= max)
+      safe[key] = n;
   }
   for (const key of [
     'isSensitivePath',
@@ -167,6 +213,16 @@ export function project(input: Record<string, unknown>, summary = '') {
       .slice(0, 20)
       .filter((c): c is string => typeof c === 'string' && categories.has(c));
     if (codes.length) safe.categories = [...new Set(codes)];
+  }
+  const labels = input.modelCategories;
+  if (
+    Array.isArray(labels) &&
+    labels.length <= 20 &&
+    labels.every(
+      (label) => typeof label === 'string' && MODEL_CATEGORIES.includes(label),
+    )
+  ) {
+    safe.modelCategories = [...new Set(labels)];
   }
   return safe;
 }
@@ -190,7 +246,9 @@ export function attributesFor(meta: Metadata) {
     attr.valueType = Array.isArray(value) ? 'json' : typeof value;
     if (typeof value === 'number') attr.numericValue = value;
     else if (typeof value === 'boolean') attr.booleanValue = value;
-    else attr.stringValue = typeof value === 'string' ? value : JSON.stringify(value);
+    else
+      attr.stringValue =
+        typeof value === 'string' ? value : JSON.stringify(value);
     return attr;
   });
 }
@@ -202,7 +260,7 @@ export function readAttributes(rows: EventAttributes[] = []) {
     if (row.isSensitive || row.isRedacted) continue;
     const key = row.attributeKey;
     if (
-      key === 'categories' &&
+      (key === 'categories' || key === 'modelCategories') &&
       row.valueType === 'json' &&
       row.stringValue &&
       row.stringValue.length <= 2048
@@ -269,10 +327,19 @@ export function version(value?: string) {
 }
 export function safeSeverity(value?: string) {
   const level = value?.toUpperCase() ?? '';
-  return ['INFO', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].includes(level) ? level : 'INFO';
+  return ['INFO', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].includes(level)
+    ? level
+    : 'INFO';
 }
 export function safeConfidence(value: string) {
-  return ['observed', 'inferred', 'unavailable', 'LOW', 'MEDIUM', 'HIGH'].includes(value)
+  return [
+    'observed',
+    'inferred',
+    'unavailable',
+    'LOW',
+    'MEDIUM',
+    'HIGH',
+  ].includes(value)
     ? value
     : 'unavailable';
 }

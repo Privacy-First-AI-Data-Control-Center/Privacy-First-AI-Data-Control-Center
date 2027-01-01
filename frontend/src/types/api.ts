@@ -535,6 +535,7 @@ export interface EventSource {
 export interface EventAttribute {
   id: number;
   attributeKey: string;
+  jsonValue?: unknown;
   valueType: string;
   stringValue?: string | null;
   numericValue?: number | null;

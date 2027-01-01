@@ -291,3 +291,118 @@ it('clears the confirmation and rechecks permissions on workspace change', async
   expect(screen.queryByText('Approve pairing')).toBeNull();
   expect(fetcher.mock.calls.some(([url]) => url.endsWith('/decision'))).toBe(false);
 });
+const observation = {
+  eventId: 'observed', deviceId: '7', severity: 'HIGH', summary: 'Observed operation',
+  occurredAt: '2026-12-01T10:00:00Z', eventType: { code: 'file.read' },
+  attributes: [
+    { attributeKey: 'operation', stringValue: 'read_file' },
+    { attributeKey: 'connector', stringValue: 'codex' },
+    { attributeKey: 'policyDecision', stringValue: 'BLOCK' },
+    { attributeKey: 'enforcement', stringValue: 'deny_requested' },
+    { attributeKey: 'categories', stringValue: '["ENV_FILE"]' },
+    { attributeKey: 'modelStatus', stringValue: 'onnx' },
+    { attributeKey: 'modelCategories', stringValue: '["EMAIL","PERSON"]' },
+    { attributeKey: 'modelCount', numericValue: 3 },
+    { attributeKey: 'modelLatencyMs', numericValue: 4.5 },
+    { attributeKey: 'auditMaskCount', numericValue: 2 },
+  ],
+};
+const activityPage = { data: [observation], meta: { total: 6, totalPages: 2, page: 1, limit: 5 } };
+
+it.each([
+  ['file_content', 'File content'],
+  ['tool_arguments', 'Tool arguments'],
+  ['not_inspected', 'Not inspected'],
+  ['unknown-scope', 'unreported'],
+])('shows inspection scope %s without claiming prevention', async (scope, label) => {
+  const row = { ...observation, attributes: [
+    ...observation.attributes, { attributeKey: 'inspectionScope', stringValue: scope },
+  ] };
+  setup('/', { '/workspaces/5/events?page=1&limit=5': { ...activityPage, data: [row] } });
+  await login();
+  await screen.findByText(/Local detector: ONNX/);
+  expect(screen.queryByText(`Inspection scope: ${label}`)).toBeInTheDocument();
+  expect(screen.getByText('Denial requested')).toBeVisible();
+  expect(screen.getByText(/Prevention not confirmed/)).toBeVisible();
+});
+it('shows privacy activity from workspace events and pages through legacy reports', async () => {
+  setup('/', {
+    '/workspaces/5/events?page=1&limit=5': activityPage,
+    '/workspaces/5/events?page=2&limit=5': {
+      data: [{ ...observation, attributes: [] }], meta: { ...activityPage.meta, page: 2 },
+    },
+  });
+  await login();
+  await screen.findByText('Recent privacy activity');
+  expect(await screen.findByText(/Local detector: ONNX/)).toHaveTextContent('4.5 ms');
+  for (const text of ['read_file', 'Denial requested', 'Decision: BLOCK', 'Rules: ENV_FILE',
+    'Model findings: 3 · EMAIL, PERSON', 'Audit masks: 2', 'local audit copy only', 'not tool input']) {
+    expect(document.body).toHaveTextContent(text);
+  }
+  expect(screen.getByRole('link', { name: /All activity/ })).toHaveAttribute('href', '/events');
+  fireEvent.click(screen.getByRole('button', { name: 'Older' }));
+  expect(await screen.findByText('Local detector: unreported')).toBeVisible();
+  expect(screen.getByText('Inspection scope: unreported')).toBeVisible();
+  expect(screen.getByText('Audit masks: unreported')).toBeVisible();
+});
+it('marks privacy activity stale offline, refreshes on reconnect and isolates workspaces', async () => {
+  const page = { ...activityPage };
+  setup('/', {
+    '/user/me/workspaces': [5, 6].map(id => ({ id, name: `Team ${id}`, myRole: 'OWNER' })),
+    '/workspaces/5/events?page=1&limit=5': page,
+  });
+  await login();
+  await screen.findByText('Observed operation');
+  fireEvent(window, new Event('offline'));
+  expect(screen.getByText(/Activity is stale/)).toBeVisible();
+  page.data = [{ ...observation, summary: 'New observation' }];
+  fireEvent(window, new Event('online'));
+  await screen.findByText('New observation');
+  fireEvent.change(screen.getByLabelText('Switch active workspace'), { target: { value: '6' } });
+  expect(screen.queryByText('New observation')).toBeNull();
+  expect(await screen.findByText(/Activity unavailable/)).toBeVisible();
+});
+it('drills into privacy activity without exposing invalid, sensitive or redacted values', async () => {
+  const row = { ...observation, attributes: [
+    { attributeKey: 'modelStatus', stringValue: 'rules_only' },
+    { attributeKey: 'modelCategories', stringValue: '["UNSAFE_MARKER"]' },
+    { attributeKey: 'modelCount', numericValue: 0 },
+    { attributeKey: 'auditMaskCount', numericValue: 0 },
+    { attributeKey: 'categories', stringValue: 'UNSAFE_MARKER' },
+    { attributeKey: 'operation', stringValue: 'UNSAFE_MARKER', isSensitive: true },
+    { attributeKey: 'reasonCode', stringValue: 'UNSAFE_MARKER', isRedacted: true },
+  ] };
+  setup('/', {
+    '/workspaces/5/events?page=1&limit=5': activityPage,
+    '/workspaces/5/events?page=1&limit=20': { ...activityPage, data: [row] },
+    '/workspaces/5/events/observed': row,
+    '/workspaces/5/events/observed/attributes': row.attributes,
+    '/workspaces/5/events/observed/timeline': {},
+  });
+  await login();
+  fireEvent.click(await screen.findByRole('link', { name: 'Observed operation' }));
+  const dialog = await screen.findByRole('dialog');
+  await waitFor(() => expect(dialog).toHaveTextContent('Local detector: Rules only'));
+  expect(dialog).toHaveTextContent('local audit copy only');
+  expect(screen.getAllByText('Audit masks: 0')).toHaveLength(2);
+  expect(screen.getAllByText('Model findings: 0 · unreported')).toHaveLength(2);
+  expect(document.body).not.toHaveTextContent('UNSAFE_MARKER');
+});
+it('shows structured privacy activity classifications and warns when Events goes offline', async () => {
+  const row = { ...observation, attributes: [
+    { attributeKey: 'modelStatus', stringValue: 'failed' },
+    { attributeKey: 'modelCategories', jsonValue: ['PHONE'] },
+    { attributeKey: 'categories', jsonValue: ['SECRET_KEY'] },
+    { attributeKey: 'modelCount', numericValue: 1 },
+    { attributeKey: 'auditMaskCount', numericValue: 17, isRedacted: true },
+  ] };
+  setup('/events', { '/workspaces/5/events?page=1&limit=20': { ...activityPage, data: [row] } });
+  await login();
+  await screen.findByText('Local detector: Failed');
+  expect(screen.getByText('Model findings: 1 · PHONE')).toBeVisible();
+  expect(screen.getByText('Rules: SECRET_KEY')).toBeVisible();
+  expect(screen.getByText('Audit masks: unreported')).toBeVisible();
+  fireEvent(window, new Event('offline'));
+  expect(screen.getByText(/Events are stale/)).toBeVisible();
+  expect(document.body).not.toHaveTextContent('Zero-Leak Telemetry Guarantee');
+});

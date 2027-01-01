@@ -34,7 +34,14 @@ async function handle({ action, data }) {
 let queue = Promise.resolve();
 process.on('message', (request) => {
   queue = queue
-    .then(() => handle(request))
+    .then(async () => {
+      if (request.action !== 'vault') return handle(request);
+      try {
+        return { vault: app ? await app.vault(request.data) : { off: true } };
+      } catch {
+        return { vault: { failed: true } };
+      }
+    })
     .catch(() => ({
       connection: 'Stopped',
       tools: [],

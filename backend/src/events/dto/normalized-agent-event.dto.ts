@@ -1,4 +1,9 @@
-import { CODES, POLICY_VERSION } from '../event-metadata.js';
+import {
+  CODES,
+  maxima,
+  MODEL_CATEGORIES,
+  POLICY_VERSION,
+} from '../event-metadata.js';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -17,6 +22,7 @@ import {
   Matches,
   Min,
   MinLength,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
@@ -65,6 +71,10 @@ export class EventRedactionDto {
  * `matchedValue`, `policyReason`, `rawPrompt`, etc.) is rejected with 400 Bad Request.
  */
 export class SafeEventMetadataDto {
+  @ValidateIf((_, value) => value !== undefined)
+  @IsIn(CODES.inspectionScope)
+  inspectionScope?: 'file_content' | 'tool_arguments' | 'not_inspected';
+
   @IsOptional()
   @IsString()
   @Matches(POLICY_VERSION)
@@ -72,7 +82,8 @@ export class SafeEventMetadataDto {
 
   @IsOptional()
   @IsIn(CODES.enforcement)
-  enforcement?: 'deny_requested' | 'monitor_only' | 'not_attempted' | 'rewrite_requested';
+  enforcement?:
+    'deny_requested' | 'monitor_only' | 'not_attempted' | 'rewrite_requested';
 
   @IsOptional()
   @IsString()
@@ -85,7 +96,8 @@ export class SafeEventMetadataDto {
 
   @IsOptional()
   @IsIn(CODES.operation)
-  operation?: 'read' | 'write' | 'edit' | 'search' | 'execute' | 'network' | 'tool';
+  operation?:
+    'read' | 'write' | 'edit' | 'search' | 'execute' | 'network' | 'tool';
 
   @IsOptional()
   @IsIn(CODES.pathClass)
@@ -226,6 +238,35 @@ export class SafeEventMetadataDto {
   @Min(0)
   @Max(60000)
   evaluationLatencyMs?: number;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsIn(CODES.modelStatus)
+  modelStatus?: 'onnx' | 'rules_only' | 'failed' | 'skipped';
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsIn(MODEL_CATEGORIES, { each: true })
+  modelCategories?: string[];
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsInt()
+  @Min(0)
+  @Max(maxima.modelCount)
+  modelCount?: number;
+
+  // Replacements in the local audit copy only, not enforcement.
+  @ValidateIf((_, value) => value !== undefined)
+  @IsInt()
+  @Min(0)
+  @Max(maxima.auditMaskCount)
+  auditMaskCount?: number;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsInt()
+  @Min(0)
+  @Max(maxima.modelLatencyMs)
+  modelLatencyMs?: number;
 }
 
 export class NormalizedAgentEventDto {
