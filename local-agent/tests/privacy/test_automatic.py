@@ -87,9 +87,20 @@ class HookTest(unittest.TestCase):
         self.assertNotIn("alice@example.org",masked)
         self.assertEqual(self.run_hook(self.post),BLOCK)
         stop = dict(session_id="test",hook_event_name="Stop",last_assistant_message=masked)
-        self.assertEqual(self.run_hook(stop),{"systemMessage":"Local restored response\n"+self.text})
+        self.assertIn("[[PRIVATE_",masked)
+        # Strict Stop: the client never receives restored plaintext. Assertions below report
+        # booleans only, so a failure cannot print an original or a token.
+        result = self.run_hook(stop)
+        self.assertTrue(result == {},"Stop must return an empty object")
+        self.assertFalse(any(value in json.dumps(result) for value in ("Alice","alice@example.org")),
+                         "Stop output contains an original value")
+        self.assertFalse("Local restored response" in json.dumps(result),"Stop output restores a reply")
+        # The trusted vault can still round-trip, but only in-process and never through a hook.
+        session = self.vault.get("test")
+        self.assertTrue(session.restore(masked) == self.text,"Vault round-trip broke")
         self.run_hook(dict(stop,hook_event_name="SessionEnd"))
-        self.assertEqual(self.run_hook(stop),{})
+        self.assertTrue(self.run_hook(stop) == {},"Stop after SessionEnd must be empty")
+        self.assertIsNone(self.vault.get("test"))
 
     def test_failed_checks(self):
         for tool in ["Bash","Write","Grep","Edit","mcp__read"]:

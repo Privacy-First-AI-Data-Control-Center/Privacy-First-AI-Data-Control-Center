@@ -8,6 +8,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -220,15 +221,9 @@ def decide(event, detector, vault, policy=None, cache=None):
             cache.purge(sid)
         return {}
     if kind == "Stop":
-        session = vault.get(sid)
-        message = event.get("last_assistant_message") or ""
-        if not session or len(message) > MAX_TEXT:
-            return {}
-        restored = session.restore(message)
-        if restored == message:
-            return {}
-        safe = "".join(c if c.isprintable() or c in "\n\t" else repr(c)[1:-1] for c in restored)
-        return {"systemMessage": "Local restored response\n" + safe}
+        # Strict Stop: the client never receives restored plaintext. A user who needs one
+        # original asks the separate local viewer (viewer.py), which is not reachable from here.
+        return {}
     if kind == "UserPromptSubmit":
         if "@" in event["prompt"]:
             return BLOCK
@@ -302,7 +297,12 @@ def respond(event, detector, sessions, policy=None, cache=None):
     return deny(event, response)
 
 
-def serve():
+def serve(console=None):
+    """Run the worker. `console` is set only by the opt-in foreground viewer (viewer.py).
+
+    A regular background worker passes none, so reveal stays disabled. The worker has no reveal
+    endpoint of its own. Binding fails if another worker is active, so nothing is taken over.
+    """
     with socket.socket(socket.AF_UNIX) as server:
         server.bind(ADDRESS)
         server.listen(32)
@@ -313,6 +313,8 @@ def serve():
         sessions = Vault()
         from scan_cache import ScanCache
         cache = ScanCache()
+        # One lock orders hook handling and the viewer's vault access. Never held while waiting for a person.
+        lock, stop = threading.Lock(), threading.Event()
         # Warm one Node policy child alongside this worker. It restarts lazily after faults.
         policy = PolicyWorker()
         try:
@@ -320,10 +322,13 @@ def serve():
         except OSError:
             policy.close()
         try:
+            if console:
+                console(sessions, lock, stop)
             last = time.monotonic()
-            while True:
-                sessions.expire()
-                cache.expire()
+            while not stop.is_set():
+                with lock:
+                    sessions.expire()
+                    cache.expire()
                 try:
                     peer, _ = server.accept()
                 except TimeoutError:
@@ -341,7 +346,8 @@ def serve():
                     except Exception:
                         response = BLOCK
                     else:
-                        response = respond(event, detector, sessions, policy, cache)
+                        with lock:
+                            response = respond(event, detector, sessions, policy, cache)
                     response = deny(event, response)
                     try:
                         peer.sendall(json.dumps(response).encode())
@@ -350,6 +356,7 @@ def serve():
                     finally:
                         event = response = None
         finally:
+            stop.set()
             cache.clear()
             policy.close()
 

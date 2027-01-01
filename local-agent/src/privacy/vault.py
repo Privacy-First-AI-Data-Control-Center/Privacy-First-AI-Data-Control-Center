@@ -48,6 +48,13 @@ class Session:
             return self.cipher.decrypt(item[:12], item[12:], match[0].encode()).decode()
         return TOKEN.sub(lookup, message)
 
+    def reveal(self, token):
+        """Decrypt exactly one token. Only the trusted viewer calls this, never a hook."""
+        item = self.values.get(token)
+        if item is None:
+            return None
+        return self.cipher.decrypt(item[:12], item[12:], token.encode()).decode()
+
 
 class Vault:
     def __init__(self, clock=time.monotonic):
@@ -69,6 +76,11 @@ class Vault:
                 raise ValueError("Session limit")
             self.sessions[sid] = Session(self.clock())
         return self.sessions.get(sid)
+
+    def find(self, token):
+        """The live session that issued this token, or None once it expired or ended."""
+        self.expire()
+        return next((s for s in self.sessions.values() if token in s.values), None)
 
     def close(self, sid):
         self.sessions.pop(sid, None)

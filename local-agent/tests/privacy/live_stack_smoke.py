@@ -18,7 +18,7 @@ import time
 import urllib.error
 import urllib.request
 
-from claude_smoke import Mock, ROOT
+from claude_smoke import Mock, ROOT, check_no_restoration, redact, run_cli
 
 BACKEND = ROOT.parent / "backend"
 PRIVATE = {
@@ -57,20 +57,23 @@ def wait(url, process, log):
             if process.poll() is not None:
                 break
             time.sleep(.5)
-    raise RuntimeError("Service did not start: " + log.read_text()[-1500:])
+    raise RuntimeError("Service did not start: " + redact(log.read_text(), PRIVATE.values()))
 
 
 def ask_claude(project, home, server, prompt):
     server.payloads, server.tool = [], "Read"
-    result = subprocess.run(["claude", "-p", prompt, "--setting-sources", "project", "--tools", "Read",
+    result = run_cli(["claude", "-p", prompt, "--setting-sources", "project", "--tools", "Read",
         "--allowedTools", "Read", "--max-turns", "2", "--no-session-persistence", "--strict-mcp-config",
         "--output-format", "stream-json", "--verbose"], cwd=project, stdin=subprocess.DEVNULL,
         env=dict(PATH=os.environ["PATH"], HOME=str(home), ANTHROPIC_BASE_URL=server.url,
                  ANTHROPIC_API_KEY="fake", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1"),
-        capture_output=True, timeout=150)
+        timeout=150, check=False)
     sent = b"".join(server.payloads)
     for category, value in PRIVATE.items():
         assert value.encode() not in sent, category + " reached the AI endpoint"
+    # No call may ever send the restoration message upstream or show it to the client.
+    assert b"Local restored response" not in sent, "A restoration message reached the AI endpoint"
+    assert b"Local restored response" not in result.stdout, "A restoration message reached the CLI"
     return len(server.payloads), sent, result.stdout.decode()
 
 
@@ -156,10 +159,12 @@ def main():
             threading.Thread(target=ai.serve_forever, daemon=True).start()
 
             requests, sent, output = ask_claude(project, home, ai, "read the customer file")
-            assert requests == 2 and sent.count(b"[[PRIVATE_") >= len(PRIVATE), (requests, output[-1500:])
+            assert requests == 2 and sent.count(b"[[PRIVATE_") >= len(PRIVATE), (requests, redact(output, PRIVATE.values()))
             assert b"Status: active since March" in sent, "Ordinary text should still be readable"
-            assert "Local restored response" in output
-            print("ok  read allowed: name, email, phone and password masked, ordinary text kept, reply restored locally")
+            # Strict Stop: CLI output and every later request carry tokens only. Booleans, no values.
+            check_no_restoration(output.encode(), PRIVATE.values())
+            assert not any(value.encode() in sent for value in PRIVATE.values()), "An original reached the AI endpoint"
+            print("ok  read allowed: name, email, phone and password masked, ordinary text kept, nothing restored for the client")
 
             requests, _, _ = ask_claude(project, home, ai, "write to " + PRIVATE["EMAIL"])
             assert requests == 0
@@ -172,7 +177,7 @@ def main():
             print("ok  workspace BLOCK policy created in the backend stopped the read")
             call(f"{base}/policy/{policy}/disable", {}, jwt)
             requests, _, output = ask_claude(project, home, ai, "read the customer file")
-            assert requests == 2, output[-1500:]
+            assert requests == 2, redact(output, PRIVATE.values())
             print("ok  read allowed again after disabling the policy")
 
             for _ in range(40):
@@ -184,17 +189,18 @@ def main():
                 time.sleep(.5)
             assert events, "No monitoring events reached the backend"
             assert not any(value in rows for value in PRIVATE.values()), "Private value stored in the backend"
+            assert "Local restored response" not in rows, "A restoration message was stored in the backend"
             print(f"ok  {len(events)} monitoring events stored, no private value anywhere in the database")
 
             call(f"{base}/devices/{device}/revoke", {}, jwt)
             # Without a verified policy even a harmless prompt stops, so nothing at all is sent.
             unverified = "Cannot verify workspace policy"
             requests, _, output = ask_claude(project, home, ai, "read the customer file")
-            assert requests == 0 and unverified in output, (requests, output[-1500:])
+            assert requests == 0 and unverified in output, (requests, redact(output, PRIVATE.values()))
             print("ok  everything stopped after the device was revoked")
             backend.terminate(); backend.wait(15)
             requests, _, output = ask_claude(project, home, ai, "read the customer file")
-            assert requests == 0 and unverified in output, (requests, output[-1500:])
+            assert requests == 0 and unverified in output, (requests, redact(output, PRIVATE.values()))
             print("ok  everything stopped while the backend was offline\nPASS")
         finally:
             for process in processes:
