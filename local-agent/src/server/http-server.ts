@@ -19,6 +19,7 @@ import {
 } from '../security/key-provider.js';
 import { RedactionService } from '../security/redaction.service.js';
 import { registerClaudeCodeRoute } from './routes/claude-code.route.js';
+import { createWebhookAuthPreHandler } from '../security/webhook-auth.js';
 import { registerHealthRoute } from './routes/health.route.js';
 
 export interface BuildServerOptions {
@@ -244,7 +245,9 @@ export async function buildServer(
     });
   });
 
+  const requireToken = createWebhookAuthPreHandler(config.localWebhookToken);
   await registerHealthRoute(server, {
+    requireToken,
     healthService: options.healthService ?? resolvedHealthService ?? healthService,
     queueService,
   });
@@ -264,18 +267,18 @@ export async function buildServer(
   if (!agentAuthService.isAuthenticated()) {
     server.log.warn(
       { enrollmentState: agentAuthService.getEnrollmentState(), backendBaseUrl: config.backendBaseUrl },
-      'Local agent is UNENROLLED — events are queued locally on disk until AGENT_CREDENTIAL_TOKEN is configured or POST /enroll completes',
+      'Local agent is UNENROLLED — events are queued locally on disk until AGENT_CREDENTIAL_TOKEN is configured or POST /enroll (with x-webhook-token) completes',
     );
   }
-  server.get('/policies', async () => policyEngine.getCachedPolicies());
-  server.post('/policies/sync', async () => {
+  server.get('/policies', { preHandler: requireToken }, async () => policyEngine.getCachedPolicies());
+  server.post('/policies/sync', { preHandler: requireToken }, async () => {
     const result = await policyEngine.syncFromBackend();
     return {
       ...result,
       ...policyEngine.getCachedPolicies(),
     };
   });
-  server.post('/sync', async () => {
+  server.post('/sync', { preHandler: requireToken }, async () => {
     const flushResult = await backendClient.flushPendingQueueBatch(queueService, 50);
     return {
       ...flushResult,
@@ -284,7 +287,7 @@ export async function buildServer(
     };
   });
 
-  server.post('/enroll', async (request, reply) => {
+  server.post('/enroll', { preHandler: requireToken }, async (request, reply) => {
     const body = (request.body ?? {}) as {
       enrollmentToken?: string;
       deviceName?: string;

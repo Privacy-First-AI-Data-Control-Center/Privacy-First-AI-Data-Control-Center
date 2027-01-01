@@ -2,6 +2,7 @@ import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module.js';
 import { ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { resolveListenHost } from './common/listen-host.util.js';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter.js';
 import { ResponseInterceptor } from './common/interceptors/response.interceptor.js';
 
@@ -58,6 +59,6 @@ async function bootstrap() {
     SwaggerModule.setup('api',app,doc);
     app.getHttpAdapter().get('/', (req, res) => res.redirect('/api'));
 
-  await app.listen(process.env.PORT ?? 3000);
+  await app.listen(process.env.PORT ?? 3000, resolveListenHost(process.env));
 }
 await bootstrap();

@@ -1,18 +1,20 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, preHandlerHookHandler } from 'fastify';
 import { HealthService } from '../../health/health.service.js';
 import type { QueueService } from '../../queue/queue.service.js';
 
 export interface HealthRouteOptions {
   healthService?: HealthService;
   queueService?: QueueService;
+  /** Guards GET /events. GET /health stays open for liveness checks. */
+  requireToken: preHandlerHookHandler;
 }
 
 export async function registerHealthRoute(
   app: FastifyInstance,
-  options: HealthRouteOptions = {},
+  options: HealthRouteOptions,
 ): Promise<void> {
   const healthService = options.healthService ?? new HealthService();
-  const { queueService } = options;
+  const { queueService, requireToken } = options;
 
   app.get('/health', async (_request, reply) => {
     const payload = healthService.getHealthStatus();
@@ -20,7 +22,7 @@ export async function registerHealthRoute(
   });
 
   if (queueService) {
-    app.get('/events', async (request, reply) => {
+    app.get('/events', { preHandler: requireToken }, async (request, reply) => {
       const lockState = queueService.getLockState();
       if (lockState.state === 'LOCKED') {
         return reply.code(423).send({

@@ -5,7 +5,8 @@ import * as bcrypt from 'bcrypt';
 import { describe, expect, it, vi } from 'vitest';
 import { AuthService } from './auth.service.js';
 import { RegisterDto } from './dto/register.dto.js';
-import { DEV_DEFAULT_JWT_SECRET, resolveJwtSecret } from './jwt-secret.util.js';
+import { resolveJwtSecret } from './jwt-secret.util.js';
+import { resolveListenHost } from '../common/listen-host.util.js';
 import { UpdateMyProfileDto } from '../user/dto/update-my-profile.dto.js';
 import { UserService } from '../user/user.service.js';
 import { Role } from '../user/enum/role.js';
@@ -13,22 +14,44 @@ import { AccountStatus } from '../user/enum/account-status.js';
 
 describe('Auth & User Security Hardening', () => {
   describe('resolveJwtSecret', () => {
+    const resolve = (env: Record<string, string>) => resolveJwtSecret(new ConfigService(env));
+    const strong = 'synthetic-test-jwt-secret-value-0123456789';
+
     it('returns configured JWT_SECRET when present', () => {
-      const config = new ConfigService({
-        JWT_SECRET: 'synthetic-test-jwt-secret-value',
-        NODE_ENV: 'production',
-      });
-      expect(resolveJwtSecret(config)).toBe('synthetic-test-jwt-secret-value');
+      expect(resolve({ JWT_SECRET: strong, NODE_ENV: 'production' })).toBe(strong);
     });
 
-    it('falls back to dev default secret outside production', () => {
-      const config = new ConfigService({ NODE_ENV: 'development' });
-      expect(resolveJwtSecret(config)).toBe(DEV_DEFAULT_JWT_SECRET);
-    });
+    it.each(['development', 'test', 'production', ''])(
+      'refuses to start without JWT_SECRET when NODE_ENV is "%s"',
+      (NODE_ENV) => {
+        expect(() => resolve({ NODE_ENV })).toThrow(/JWT_SECRET/);
+        expect(() => resolve({ NODE_ENV, JWT_SECRET: '   ' })).toThrow(/JWT_SECRET/);
+      },
+    );
 
-    it('throws in production when JWT_SECRET is unset', () => {
-      const config = new ConfigService({ NODE_ENV: 'production' });
-      expect(() => resolveJwtSecret(config)).toThrow(/JWT_SECRET/);
+    it.each([
+      ['the old default published in this repository', 'dev-local-jwt-secret-change-in-prod'],
+      ['the README placeholder', '<generate-a-strong-random-secret>'],
+      ['a value under 32 characters', 'short-secret'],
+    ])('rejects %s without printing it', (_label, JWT_SECRET) => {
+      let message = '';
+      try {
+        resolve({ JWT_SECRET });
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toMatch(/JWT_SECRET/);
+      expect(message).not.toContain(JWT_SECRET);
+    });
+  });
+
+  describe('resolveListenHost', () => {
+    it('is reachable only from this machine unless production or HOST says otherwise', () => {
+      expect(resolveListenHost({})).toBe('127.0.0.1');
+      expect(resolveListenHost({ NODE_ENV: 'development' })).toBe('127.0.0.1');
+      expect(resolveListenHost({ NODE_ENV: 'production' })).toBe('0.0.0.0');
+      expect(resolveListenHost({ NODE_ENV: 'production', HOST: '127.0.0.1' })).toBe('127.0.0.1');
+      expect(resolveListenHost({ HOST: ' 0.0.0.0 ' })).toBe('0.0.0.0');
     });
   });
 

@@ -116,12 +116,12 @@ Measured locally via `cd local-agent && npm run benchmark` ([`local-agent/src/be
 
 | Package | Command | Test Files | Tests Passed | Key Security & Functional Coverage |
 | :--- | :--- | :---: | :---: | :--- |
-| **`local-agent/`** | `cd local-agent && npm test` | `13` | `58` | Phase 1 canary zero-leak gate, webhook auth, Phase 2 5-effect policy engine & approval replay protection, Phase 3 AES-256-GCM + HKDF + key rotation/LOCKED recovery, Phase 4 5-layer detector corpus (50/50 recall, 0/259 FP), queue reliability, E2E pipeline |
-| **`backend/`** | `cd backend && npm test` | `16` | `39` | Auth hardening (`JWT_SECRET`, `401` login), `AgentCredentialGuard` device/workspace isolation, `WorkspaceMemberGuard` anti-IDOR, policy service & simulator, findings, integrations, retention/export/deletion jobs, alerts |
+| **`local-agent/`** | `cd local-agent && npm test` | `15` | `75` | Phase 1 canary zero-leak gate, webhook auth, Phase 2 5-effect policy engine & approval replay protection, Phase 3 AES-256-GCM + HKDF + key rotation/LOCKED recovery, Phase 4 5-layer detector corpus (50/50 recall, 0/259 FP), queue reliability, E2E pipeline |
+| **`backend/`** | `cd backend && npm test` | `16` | `46` | Auth hardening (`JWT_SECRET`, `401` login), `AgentCredentialGuard` device/workspace isolation, `WorkspaceMemberGuard` anti-IDOR, policy service & simulator, findings, integrations, retention/export/deletion jobs, alerts |
 | **`frontend/`** | `cd frontend && npm test` | `5` | `35` | RBAC matrix (`rbac.test.ts`), `RoleGate` (`RoleGate.test.tsx`), API client (`api.test.ts`), Ops & Monitoring pages (`ops-pages.test.tsx`), Governance pages (`governance-pages.test.tsx`) |
-| **Total** | — | **`34`** | **`132`** | **100% passing across all 3 packages** |
+| **Total** | — | **`36`** | **`156`** | **100% passing across all 3 packages** |
 
-> **Detector Architecture Note:** Optional ML NER model training is **intentionally deferred/optional** per the Engineering Build Guide. All current inspection runs deterministically on-device via the 5 bounded detector layers (`Structured`, `Regex`, `Context`, `Entropy`, `Path/Command`) with zero model downloads or GPU dependencies.
+> **Detector Architecture Note:** The monitoring daemon inspects deterministically through the 5 bounded detector layers (`Structured`, `Regex`, `Context`, `Entropy`, `Path/Command`). The automatic Claude Code privacy hooks add a locally trained DeBERTa-v3-xsmall token classifier (11 categories, ONNX, CPU only). The weights are not in Git. See [local-agent/training_v2/README.md](./local-agent/training_v2/README.md) for training and evaluation.
 
 ---
 
@@ -129,7 +129,7 @@ Measured locally via `cd local-agent && npm run benchmark` ([`local-agent/src/be
 
 - **Fail-Closed Local Policy Enforcement (`local-agent/`):** Evaluates `PreToolUse` hooks against cached immutable snapshots (`BLOCK > REQUIRE_APPROVAL > REDACT > WARN > ALLOW`), rejects unsafe regexes and expired snapshots, enforces single-use SHA-256 action-fingerprinted approvals, and defaults `canRewriteInput` to `false` (failing closed to `BLOCK` on unsupported connectors).
 - **Allowlist-Only Telemetry & Encrypted Queue (`local-agent/`):** Drops raw paths, commands, prompts, file contents, and matched secrets via `SafeEventMetadataSchema`; encrypts buffered events per row with AES-256-GCM + HKDF-SHA-256 + AAD and OS credential store custody (`secret-tool` on Linux, `security` on macOS).
-- **Hardened Control Plane (`backend/`):** Multi-workspace NestJS 12 API with `bcrypt` auth, production `JWT_SECRET` enforcement, device-scoped SHA-256 credentials (`agent_credentials` + one-time `enrollment_codes`), 4-role per-workspace RBAC (`JwtGuard`, `RolesGuard`, `WorkspaceMemberGuard`, `WorkspaceRoleGuard`), reviewed TypeORM migrations (`synchronize: false` by default), policy simulation, alerts, audit trail, retention/deletion/export jobs, and Swagger UI.
+- **Hardened Control Plane (`backend/`):** Multi-workspace NestJS 12 API with `bcrypt` auth, mandatory `JWT_SECRET` (no default), device-scoped SHA-256 credentials (`agent_credentials` + one-time `enrollment_codes`), 4-role per-workspace RBAC (`JwtGuard`, `RolesGuard`, `WorkspaceMemberGuard`, `WorkspaceRoleGuard`), reviewed TypeORM migrations (`synchronize: false` by default), policy simulation, alerts, audit trail, retention/deletion/export jobs, and Swagger UI.
 - **Governance Dashboard (`frontend/`):** React 19 + Vite SPA supporting login/registration, workspace switching, executive metrics, device enrollment & credential revocation, connector integration management, policy CRUD, live dry-run policy simulator, sanitized event explorer, alert triage, role-gated audit logs, and workspace settings.
 
 ---
@@ -158,6 +158,14 @@ DATABASE_URL=postgresql://<user>:<password>@<host>:5432/<database>
 JWT_SECRET=<generate-a-strong-random-secret>
 CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
 ```
+
+The backend refuses to start without a private `JWT_SECRET` of at least 32 characters. Generate one with:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
+In development the API listens on `127.0.0.1` only. A hosted deployment must set `JWT_SECRET` and either `NODE_ENV=production` or `HOST=0.0.0.0`.
 
 TypeORM `synchronize` is disabled by default. Run reviewed migrations before starting the server:
 
