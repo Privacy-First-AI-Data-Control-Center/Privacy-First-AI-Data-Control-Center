@@ -49,7 +49,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "base=\"$CLAUDE_PROJECT_DIR/local-agent/\"\n\"$base/.venv/bin/python\" \"$base/src/privacy/automatic.py\" || echo '{\"continue\":false,\"stopReason\":\"Privacy hook failed\"}'",
+            "command": "base=\"$CLAUDE_PROJECT_DIR/local-agent/\"\n\"$base/.venv/bin/python\" \"$base/src/privacy/automatic.py\" || echo '{\"continue\":false,\"stopReason\":\"Privacy hook failed\",\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Privacy hook failed\"}}'",
             "timeout": 120
           }
         ]

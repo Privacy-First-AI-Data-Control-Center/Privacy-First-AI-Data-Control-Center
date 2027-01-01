@@ -60,7 +60,21 @@ def read_path(event):
     return real
 
 
+def deny(event, response):
+    """A PreToolUse refusal must also deny the call. continue:false alone lets the tool run."""
+    if isinstance(event, dict) and event.get("hook_event_name") == "PreToolUse" \
+            and response.get("continue") is False:
+        response = dict(response, hookSpecificOutput={
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": response.get("stopReason", BLOCK["stopReason"])})
+    return response
+
+
 def handle(event, detector, vault):
+    return deny(event, decide(event, detector, vault))
+
+
+def decide(event, detector, vault):
     sid = event["session_id"]
     kind = event["hook_event_name"]
     if kind == "SessionEnd":
@@ -159,6 +173,7 @@ def serve():
                     continue
                 last = time.monotonic()
                 peer.settimeout(5)
+                event = None
                 try:
                     event = json.loads(peer.makefile("rb").readline(4 * 1024 * 1024))
                     response = handle(event, detector, sessions)
@@ -169,6 +184,7 @@ def serve():
                     ))
                 except Exception:
                     response = BLOCK
+                response = deny(event, response)
                 try:
                     peer.sendall(json.dumps(response).encode())
                 except OSError:
@@ -204,9 +220,10 @@ if __name__ == "__main__":
         if os.fork() == 0:
             serve()
     else:
+        event = None
         try:
             event = json.load(sys.stdin)
             result = request(event)
-            print(json.dumps(result))
         except Exception:
-            print(json.dumps(BLOCK))
+            result = BLOCK
+        print(json.dumps(deny(event, result)))
