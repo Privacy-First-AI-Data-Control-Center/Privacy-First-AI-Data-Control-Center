@@ -134,29 +134,51 @@ class PolicyWorker:
             raise TimeoutError("Policy worker deadline")
 
 
-def inspect(text, detector, path="", policy=None):
+def inspect(text, detector, path="", policy=None, cache=None, session=None):
+    """Scan text, then always ask the managed policy. The cache only skips detection work."""
     if __package__:
         from .private_file import RULES
+        from .scan_cache import validate_scan, version_key
     else:
         from private_file import RULES
+        from scan_cache import validate_scan, version_key
     import re
     if len(text.encode()) > MAX_TEXT or "\0" in text:
         raise ValueError("Invalid text")
-    labels = set()
-    spans = list(detector.spans(text, labels)) if text else []
-    for category, rule in zip(("EMAIL","SECRET_KEY","AUTH_TOKEN","PRIVATE_KEY","SECRET_KEY"), RULES, strict=True):
-        for match in re.finditer(rule, text):
-            labels.add(category)
-            spans.append(match.span(1))
+
+    def scan():
+        labels = set()
+        spans = [tuple(s) if isinstance(s, list) else s
+                 for s in (detector.spans(text, labels) if text else [])]
+        for category, rule in zip(("EMAIL","SECRET_KEY","AUTH_TOKEN","PRIVATE_KEY","SECRET_KEY"), RULES, strict=True):
+            for match in re.finditer(rule, text):
+                labels.add(category)
+                spans.append(match.span(1))
+        return spans, labels
+
+    kind = "file" if path else "prompt"
+    versions = version_key(getattr(detector, "versions", None))
+    if cache is not None and session is not None and versions:
+        spans, labels = cache.scan(session, (str(PROJECT), kind, *versions), text, scan)
+    else:
+        spans, labels = map(list, validate_scan(text, *scan()))
     payload = dict(tool="Read" if path else "UserPromptSubmit", path=path,
-                   text=text, labels=sorted(labels), spans=spans)
-    if policy is not None:
-        return policy.inspect(payload)
-    result = subprocess.run(["node", "--import", "tsx", "src/privacy/gate-cli.ts"],
-                            cwd=ROOT, input=json.dumps(payload), text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            timeout=12, check=True)
-    return json.loads(result.stdout)
+                   text=text, labels=labels, spans=spans)
+    try:
+        if policy is not None:
+            return policy.inspect(payload)
+        result = subprocess.run(["node", "--import", "tsx", "src/privacy/gate-cli.ts"],
+                                cwd=ROOT, input=json.dumps(payload), text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=12, check=True)
+        return json.loads(result.stdout)
+    except Exception:
+        # Any policy error (refusal, expiry, revocation, unreachable, worker failure) drops every
+        # session's cached detection work now. An expired snapshot surfaces as a refusal, so the
+        # exit code cannot separate the cases. The next request still goes to the policy.
+        if cache is not None:
+            cache.clear()
+        raise
 
 
 def read_path(event):
@@ -185,15 +207,17 @@ def deny(event, response):
     return response
 
 
-def handle(event, detector, vault, policy=None):
-    return deny(event, decide(event, detector, vault, policy))
+def handle(event, detector, vault, policy=None, cache=None):
+    return deny(event, decide(event, detector, vault, policy, cache))
 
 
-def decide(event, detector, vault, policy=None):
+def decide(event, detector, vault, policy=None, cache=None):
     sid = event["session_id"]
     kind = event["hook_event_name"]
     if kind == "SessionEnd":
         vault.close(sid)
+        if cache is not None:
+            cache.purge(sid)
         return {}
     if kind == "Stop":
         session = vault.get(sid)
@@ -208,7 +232,7 @@ def decide(event, detector, vault, policy=None):
     if kind == "UserPromptSubmit":
         if "@" in event["prompt"]:
             return BLOCK
-        decision = inspect(event["prompt"], detector, policy=policy)
+        decision = inspect(event["prompt"], detector, policy=policy, cache=cache, session=sid)
         if decision["spans"]:
             return BLOCK
         return {"systemMessage": "Workspace policy warning"} if decision["warn"] else {}
@@ -225,7 +249,7 @@ def decide(event, detector, vault, policy=None):
         with path.open("rb") as source:
             raw = source.read(MAX_TEXT+1)
         text = raw.decode("utf-8").replace("\r\n", "\n")
-        decision = inspect(text, detector, str(path), policy)
+        decision = inspect(text, detector, str(path), policy, cache, sid)
         # Bind the exact inspected bytes to one invocation. Never cache the file.
         if len(decision["spans"]) > 2048:
             return BLOCK
@@ -265,9 +289,9 @@ def same_user(peer):
     return struct.unpack("3i", credentials)[1] == os.getuid()
 
 
-def respond(event, detector, sessions, policy=None):
+def respond(event, detector, sessions, policy=None, cache=None):
     try:
-        response = handle(event, detector, sessions, policy)
+        response = handle(event, detector, sessions, policy, cache)
     except subprocess.CalledProcessError as error:
         response = dict(BLOCK, stopReason=(
             "Cannot verify workspace policy. Check enrollment and policy service."
@@ -287,6 +311,8 @@ def serve():
         detector = Detector()
         from vault import Vault
         sessions = Vault()
+        from scan_cache import ScanCache
+        cache = ScanCache()
         # Warm one Node policy child alongside this worker. It restarts lazily after faults.
         policy = PolicyWorker()
         try:
@@ -297,6 +323,7 @@ def serve():
             last = time.monotonic()
             while True:
                 sessions.expire()
+                cache.expire()
                 try:
                     peer, _ = server.accept()
                 except TimeoutError:
@@ -314,7 +341,7 @@ def serve():
                     except Exception:
                         response = BLOCK
                     else:
-                        response = respond(event, detector, sessions, policy)
+                        response = respond(event, detector, sessions, policy, cache)
                     response = deny(event, response)
                     try:
                         peer.sendall(json.dumps(response).encode())
@@ -323,6 +350,7 @@ def serve():
                     finally:
                         event = response = None
         finally:
+            cache.clear()
             policy.close()
 
 

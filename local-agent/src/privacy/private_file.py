@@ -1,5 +1,6 @@
 """User-operated, single-request file reader. Only masked text goes to Claude."""
 import argparse
+import hashlib
 import json
 import re
 import secrets
@@ -32,6 +33,15 @@ class Detector:
         options.intra_op_num_threads = 4
         self.session = ort.InferenceSession(str(MODEL / "model.onnx"), options,
                                             providers=["CPUExecutionProvider"])
+        # Identifies the exact model, tokenizer, rules and runtime for scan-cache keys.
+        weights = (MODEL / "model.onnx").stat()
+        digest = lambda data: hashlib.sha256(data).hexdigest()[:16]
+        self.versions = {
+            "model": digest((MODEL / "config.json").read_bytes()) + f"-{weights.st_size}-{weights.st_mtime_ns}",
+            "tokenizer": digest((MODEL / "tokenizer.json").read_bytes()) + "-256-64",
+            "parser": digest("\n".join(RULES).encode()),
+            "detector": f"spans-v1-ort{ort.__version__}",
+        }
 
     def spans(self, text, categories=None):
         encoding = self.tokenizer.encode(text)
