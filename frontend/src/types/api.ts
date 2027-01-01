@@ -497,6 +497,7 @@ export interface TestPolicyResponse {
 }
 
 export interface SimulatePolicyRequest {
+  deviceId?: string;
   connector?: string;
   eventType?: string;
   toolName?: string;

@@ -1,3 +1,5 @@
+import {useLive} from '../lib/live';
+import type {Device} from '../types/api';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
@@ -142,6 +144,8 @@ export function SimulatorPage() {
   const [mode, setMode] = useState<SimulatorMode>('workspace');
 
   // Workspace simulator form fields (strictly allowlisted synthetic metadata)
+  const {data:devices,stale:devicesStale}=useLive<Device>(activeWorkspaceId?`/workspaces/${activeWorkspaceId}/devices`:null,30000);
+  const [deviceId,setDeviceId]=useState('');
   const [connector, setConnector] = useState('claude-code');
   const [eventType, setEventType] = useState('file.read');
   const [toolName, setToolName] = useState('Read');
@@ -266,6 +270,7 @@ export function SimulatorPage() {
 
   const buildAllowlistedPayload = (): SimulatePolicyRequest => {
     const payload: SimulatePolicyRequest = {};
+    if(deviceId)payload.deviceId=deviceId;
     if (connector.trim()) payload.connector = connector.trim();
     if (eventType.trim()) payload.eventType = eventType.trim();
     if (toolName.trim()) payload.toolName = toolName.trim();
@@ -350,6 +355,7 @@ export function SimulatorPage() {
   const restoreHistoryEntry = (entry: SimulationHistoryEntry) => {
     setMode('workspace');
     setActivePresetId(null);
+    setDeviceId(entry.request.deviceId??'');
     setConnector(entry.request.connector ?? '');
     setEventType(entry.request.eventType ?? '');
     setToolName(entry.request.toolName ?? '');
@@ -495,6 +501,13 @@ export function SimulatorPage() {
                   onSubmit={(e) => void handleRunSimulation(e)}
                   className="space-y-4"
                 >
+                  <label className="block text-sm">Simulate for device
+                   <select aria-label="Simulate for device" value={deviceId} onChange={e=>setDeviceId(e.target.value)} className="block w-full rounded border p-2">
+                   <option value="">Workspace defaults only</option>
+                   {devices?.map(d=><option key={d.id} value={d.id}>{d.deviceName} · #{d.id}</option>)}
+                   </select></label>
+                  {devicesStale&&<p>Device list unavailable or stale.</p>}
+                  <p className="text-xs">Only active metadata rules are evaluated here. Local file and command pattern matching and hook behavior require a test on the computer.</p>
                   {simError && (
                     <ErrorBanner
                       title="Simulation failed"

@@ -46,6 +46,7 @@ export const POLICY_REASON_CODES = [
   'SECRET_REDACTED',
   'APPROVAL_REQUIRED',
   'APPROVAL_INVALID',
+  'APPROVAL_CONSUMED',
   'REDACTION_UNSUPPORTED',
   'REDACTION_VERIFICATION_FAILED',
   'POLICY_INVALID',
@@ -61,6 +62,7 @@ export const SAFE_REASON_MESSAGES: Record<PolicyReasonCode, string> = {
   DANGEROUS_COMMAND_DENIED: 'High-risk command execution was denied by local privacy policy.',
   SECRET_REDACTED: 'Sensitive data detected and sanitized locally before proceeding.',
   APPROVAL_REQUIRED: 'Action requires explicit one-time approval before execution.',
+  APPROVAL_CONSUMED: 'One-time approval consumed.',
   APPROVAL_INVALID: 'Approval token is missing, invalid, expired, or does not match this action.',
   REDACTION_UNSUPPORTED: 'Connector does not support input redaction; action denied in strict mode.',
   REDACTION_VERIFICATION_FAILED: 'Residual sensitive data remained after sanitization; action denied.',
@@ -110,7 +112,8 @@ const CONFIG_EXTENSIONS = new Set([
   '.lock',
 ]);
 
-const SAFE_TOOL_NAME_REGEX = /^[A-Za-z0-9._:-]{1,64}$/;
+const TOOL_NAMES = new Set(['Bash', 'Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit',
+  'Glob', 'Grep', 'LS', 'WebFetch', 'WebSearch']);
 const SAFE_IDENTIFIER_REGEX = /^[A-Za-z0-9._:-]{1,128}$/;
 const SAFE_POLICY_NAME_REGEX = /^[A-Za-z0-9 _.,:/()\-&]{1,128}$/;
 
@@ -129,7 +132,7 @@ export function clampNonNegativeInt(
 export function allowlistToolName(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
-  if (!trimmed || !SAFE_TOOL_NAME_REGEX.test(trimmed)) {
+  if (!trimmed || !TOOL_NAMES.has(trimmed)) {
     return trimmed ? 'unknown_tool' : null;
   }
   return trimmed;
@@ -295,6 +298,8 @@ export const SafeEventMetadataSchema = z
     toolName: z.string().max(64).nullable().optional(),
     toolUseId: z.string().max(128).nullable().optional(),
     inputKeyCount: z.number().int().nonnegative().optional(),
+    enforcement: z.enum(['deny_requested', 'monitor_only', 'not_attempted', 'rewrite_requested']).optional(),
+    policyVersion: z.string().regex(/^v\d{1,16}-[a-f0-9]{16}$/i).optional(),
     policyDecision: z
       .enum(['ALLOW', 'WARN', 'REQUIRE_APPROVAL', 'REDACT', 'BLOCK'])
       .optional(),
@@ -423,6 +428,12 @@ export function projectSafeMetadata(
   if (typeof input.inputKeyCount === 'number') {
     const val = clampNonNegativeInt(input.inputKeyCount, 1000);
     if (val !== null) projected.inputKeyCount = val;
+  }
+  if (typeof input.policyVersion === 'string' && /^v\d{1,16}-[a-f0-9]{16}$/i.test(input.policyVersion)) {
+    projected.policyVersion = input.policyVersion;
+  }
+  if (['deny_requested', 'monitor_only', 'not_attempted', 'rewrite_requested'].includes(String(input.enforcement))) {
+    projected.enforcement = input.enforcement;
   }
   if (
     input.policyDecision === 'ALLOW' ||

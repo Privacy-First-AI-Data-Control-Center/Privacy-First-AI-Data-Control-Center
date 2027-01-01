@@ -40,16 +40,13 @@ export class AllExceptionsFilter implements ExceptionFilter {
       }
     } else if (exception instanceof QueryFailedError) {
       const driverError = exception.driverError as
-        | { code?: string; detail?: string }
-        | undefined;
+        { code?: string; detail?: string } | undefined;
       const pgCode = driverError?.code;
 
       if (pgCode === '23505') {
         statusCode = HttpStatus.CONFLICT;
         error = 'Conflict';
-        message =
-          driverError?.detail ??
-          'A record with this unique value already exists';
+        message = 'A record with this unique value already exists';
       } else if (pgCode === '23503') {
         statusCode = HttpStatus.BAD_REQUEST;
         error = 'Bad Request';
@@ -60,13 +57,12 @@ export class AllExceptionsFilter implements ExceptionFilter {
         message = 'Invalid identifier or input format';
       } else {
         this.logger.error(
-          `Database error on ${request.method} ${request.url}: ${exception.message}`,
+          `Database error on ${request.method} ${request.route?.path ?? 'unmatched'}`,
         );
       }
     } else if (exception instanceof Error) {
       this.logger.error(
-        `Unhandled error on ${request.method} ${request.url}: ${exception.message}`,
-        exception.stack,
+        `Unhandled error on ${request.method} ${request.route?.path ?? 'unmatched'}`,
       );
     }
 
@@ -75,7 +71,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
       statusCode,
       error,
       message,
-      path: request.url,
+      path: request.route?.path ?? 'unmatched',
       timestamp: new Date().toISOString(),
     });
   }

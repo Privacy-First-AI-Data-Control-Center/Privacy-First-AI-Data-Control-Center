@@ -27,6 +27,15 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "base=\"$CLAUDE_PROJECT_DIR/\"\n\"$base/.venv/bin/python\" \"$base/src/privacy/automatic.py\" || echo '{\"continue\":false,\"stopReason\":\"Privacy hook failed\",\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Privacy hook failed\"}}'",
+            "timeout": 120
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -40,6 +49,15 @@
               "x-webhook-token": "replace-with-secure-local-webhook-token-min-16-chars"
             },
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "base=\"$CLAUDE_PROJECT_DIR/\"\n\"$base/.venv/bin/python\" \"$base/src/privacy/automatic.py\" || echo '{\"continue\":false,\"stopReason\":\"Privacy hook failed\"}'",
+            "timeout": 120
           }
         ]
       }
@@ -57,6 +75,15 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "base=\"$CLAUDE_PROJECT_DIR/\"\n\"$base/.venv/bin/python\" \"$base/src/privacy/automatic.py\" || echo '{\"continue\":false,\"stopReason\":\"Privacy hook failed\"}'",
+            "timeout": 120
+          }
+        ]
       }
     ],
     "SessionEnd": [
@@ -69,6 +96,37 @@
               "x-webhook-token": "replace-with-secure-local-webhook-token-min-16-chars"
             },
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "base=\"$CLAUDE_PROJECT_DIR/\"\n\"$base/.venv/bin/python\" \"$base/src/privacy/automatic.py\" || echo '{\"continue\":false,\"stopReason\":\"Privacy hook failed\"}'",
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "base=\"$CLAUDE_PROJECT_DIR/\"\n\"$base/.venv/bin/python\" \"$base/src/privacy/automatic.py\" || echo '{\"continue\":false,\"stopReason\":\"Privacy hook failed\"}'",
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "base=\"$CLAUDE_PROJECT_DIR/\"\n\"$base/.venv/bin/python\" \"$base/src/privacy/automatic.py\" || echo '{\"continue\":false,\"stopReason\":\"Privacy hook failed\"}'",
+            "timeout": 120
           }
         ]
       }

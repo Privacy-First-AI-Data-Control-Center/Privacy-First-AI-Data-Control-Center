@@ -27,6 +27,7 @@ import type {
 const { mockUseWorkspace, mockApiClient } = vi.hoisted(() => ({
   mockUseWorkspace: vi.fn<() => WorkspaceContextValue>(),
   mockApiClient: {
+    request: vi.fn().mockResolvedValue([]),
     dashboard: {
       overview: vi.fn(),
       activity: vi.fn(),
@@ -446,6 +447,8 @@ describe('Operations & Monitoring Pages', () => {
       );
 
       expect(await screen.findByText('Synth Dev Laptop')).toBeInTheDocument();
+      expect(screen.queryByRole('button',{name:/Enroll Device/i})).not.toBeInTheDocument();
+      fireEvent.click(screen.getByText('Advanced recovery'));
       expect(screen.getByRole('button', { name: /Enroll Device/i })).toBeInTheDocument();
 
       const issueButtons = screen.getAllByRole('button', { name: /Issue Code/i });
@@ -468,6 +471,7 @@ describe('Operations & Monitoring Pages', () => {
         within(dialog).getByText(/expires in 15 minutes and is never shown again/i),
       ).toBeInTheDocument();
 
+      expect(dialog).not.toHaveTextContent(/curl|export AGENT_/i);
       // Closing wipes the token modal
       fireEvent.click(within(dialog).getByRole('button', { name: /I Have Saved This Code/i }));
       expect(screen.queryByTestId('enrollment-token-value')).not.toBeInTheDocument();
@@ -525,6 +529,7 @@ describe('Operations & Monitoring Pages', () => {
       );
 
       expect(await screen.findByText('Synth Dev Laptop')).toBeInTheDocument();
+      fireEvent.click(screen.getByText('Advanced recovery'));
       fireEvent.click(screen.getByRole('button', { name: /Enroll Device/i }));
 
       const dialog = await screen.findByRole('dialog');
@@ -639,7 +644,7 @@ describe('Operations & Monitoring Pages', () => {
       );
 
       expect(await screen.findByText('Core Team Claude Code')).toBeInTheDocument();
-      expect(screen.getByText('PreToolUse Deny Verified')).toBeInTheDocument();
+      expect(screen.getByText('PreToolUse adapter')).toBeInTheDocument();
       expect(screen.getByText('Gemini CLI')).toBeInTheDocument();
       expect(screen.getByText(/Browser AI tools/i)).toBeInTheDocument();
       expect(screen.getByText(/Same-user OS privileges/i)).toBeInTheDocument();

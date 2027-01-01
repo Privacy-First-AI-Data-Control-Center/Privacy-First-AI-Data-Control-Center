@@ -1,3 +1,6 @@
+import {useLocation} from 'react-router-dom';
+import {toolNames} from '../lib/tools';
+import {useRefresh} from '../lib/live';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
@@ -50,6 +53,8 @@ const SEVERITY_OPTIONS: readonly Severity[] = [
 const PAGE_SIZE = 20;
 
 const SAFE_ATTRIBUTE_LABELS: Record<string, string> = {
+  enforcement:'Enforcement signal',policyVersion:'Policy snapshot',
+  ruleId:'Rule',policyVersionId:'Policy version',policyId:'Policy',connector:'AI tool',integration:'Integration',
   pathClass: 'Path Class',
   hostCategory: 'Host Category',
   commandRiskLevel: 'Command Risk Level',
@@ -93,9 +98,38 @@ function formatAttributeValue(attr: EventAttribute): string {
   return '—';
 }
 
+function field(event:TelemetryEvent,key:string){
+ const attr=event.attributes?.find(a=>!a.isSensitive&&!a.isRedacted&&a.attributeKey===key);
+ return attr?formatAttributeValue(attr):'';
+}
+function connector(event:TelemetryEvent){
+ return field(event,'connector');
+}
+const enforcementSignals:Record<string,string>={
+ monitor_only:'Monitoring only',deny_requested:'Denial requested',rewrite_requested:'Rewrite requested',not_attempted:'No enforcement attempted'
+};
+function Decision({event}:{event:TelemetryEvent}){
+ const decision=field(event,'policyDecision');
+ const reason=field(event,'reasonCode');
+ const phase=field(event,'phase');
+ const outcome=field(event,'outcome');
+ const tool=connector(event);
+ const signal=enforcementSignals[field(event,'enforcement')];
+ const snapshot=field(event,'policyVersion');
+ return <div className="mt-1 space-y-1 text-slate-600">
+ <p>{tool&&toolNames[tool]} · {phase==='pre_execution'?'Attempted':phase||'Phase unknown'} · {outcome||'Outcome unreported'}</p>
+ {signal&&<p>{signal}</p>}
+ {snapshot&&<p>Policy snapshot: {snapshot}</p>}
+ {decision&&<><p>Decision: {decision} · {reason||'Reason not supplied'}</p>
+ <p>Rule #{field(event,'ruleId')||'—'} · Policy version #{field(event,'policyVersionId')||'—'}</p>
+ <p>{decision==='BLOCK'?'Prevention not confirmed. Check the client and review this rule.':decision==='REQUIRE_APPROVAL'?'Check the approval inbox.':decision==='REDACT'?'Check the client; rewriting is not confirmed.':'Review the result in the client.'}</p></>}
+ </div>
+}
 interface EventFilters {
   severity: '' | Severity;
   eventType: string;
+  tool:string;
+  outcome:string;
   deviceId: string;
   from: string;
   to: string;
@@ -104,7 +138,7 @@ interface EventFilters {
 const DEFAULT_FILTERS: EventFilters = {
   severity: '',
   eventType: '',
-  deviceId: '',
+  tool:'',outcome:'',deviceId: '',
   from: '',
   to: '',
 };
@@ -121,7 +155,8 @@ interface EventDetailState {
 export function EventsPage() {
   const { activeWorkspace, activeWorkspaceId, activeRole } = useWorkspace();
 
-  const [filters, setFilters] = useState<EventFilters>(DEFAULT_FILTERS);
+  const drill=useLocation().state;
+  const [filters, setFilters] = useState<EventFilters>(()=>drill?.workspace===activeWorkspaceId?{...DEFAULT_FILTERS,deviceId:String(drill.device),tool:String(drill.tool)}:DEFAULT_FILTERS);
   const [page, setPage] = useState<number>(1);
   const [reloadCounter, setReloadCounter] = useState<number>(0);
 
@@ -165,6 +200,7 @@ export function EventsPage() {
     };
   }, [activeWorkspaceId]);
 
+  useRefresh(()=>{if(!loading&&!refreshing)setReloadCounter(c=>c+1)},10000);
   // Fetch paginated events + statistics whenever workspace, filters, page, or refresh changes
   useEffect(() => {
     if (!activeWorkspaceId) {
@@ -216,7 +252,13 @@ export function EventsPage() {
 
       if (eventsRes.status === 'fulfilled') {
         const payload = eventsRes.value;
-        setEvents(Array.isArray(payload?.data) ? payload.data : []);
+        try {
+          const rows=Array.isArray(payload.data)?payload.data:[];
+          setEvents(rows.filter(row=>(!filters.tool||connector(row)===filters.tool)&&(!filters.outcome||[field(row,'policyDecision'),field(row,'outcome'),field(row,'phase'),field(row,'enforcement')].includes(filters.outcome))));
+        }catch{
+          if(cancelled)return;
+          setEvents([]);setError('Unable to verify activity details. Reconnect and refresh.');
+        }
         setMeta({
           total: payload?.meta?.total ?? 0,
           page: payload?.meta?.page ?? page,
@@ -318,7 +360,7 @@ export function EventsPage() {
   const hasActiveFilters = useMemo(
     () =>
       Boolean(
-        filters.severity ||
+        filters.tool || filters.outcome || filters.severity ||
           filters.eventType.trim() ||
           filters.deviceId.trim() ||
           filters.from ||
@@ -464,9 +506,11 @@ export function EventsPage() {
         <div className="border-b border-slate-100 bg-slate-50/70 px-5 py-4">
           <div className="mb-2.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             <Filter className="h-3 w-3" />
-            Filter Telemetry
+            Filter Telemetry · Tool and outcome filter the current page
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <label className="text-xs">Outcome or decision<select aria-label="Outcome or decision" className="block w-full rounded border bg-white p-2" value={filters.outcome} onChange={e=>updateFilter('outcome',e.target.value)}><option value="">Any outcome</option>{['BLOCK','REQUIRE_APPROVAL','REDACT','WARN','ALLOW','pre_execution','completed','failed','success','failure','pending',...Object.keys(enforcementSignals)].map(value=><option key={value}>{value}</option>)}</select></label>
+            <label className="text-xs">AI tool<select aria-label="AI tool" className="block w-full rounded border bg-white p-2" value={filters.tool} onChange={e=>updateFilter('tool',e.target.value)}><option value="">All tools</option>{Object.entries(toolNames).map(([id,name])=><option value={id} key={id}>{name}</option>)}</select></label>
             <div>
               <label
                 htmlFor="events-filter-severity"
@@ -497,7 +541,7 @@ export function EventsPage() {
                 htmlFor="events-filter-type"
                 className="block text-[11px] font-medium text-slate-600"
               >
-                Event Type
+                Action / event type
               </label>
               <input
                 id="events-filter-type"
@@ -591,7 +635,7 @@ export function EventsPage() {
                 icon={<Activity className="h-5 w-5" />}
                 title={
                   hasActiveFilters
-                    ? 'No events match these filters'
+                    ? 'No matches on this page'
                     : 'No sanitized events recorded yet'
                 }
                 description={
@@ -662,9 +706,10 @@ export function EventsPage() {
                           >
                             {ev.summary}
                           </button>
+                          <Decision event={ev}/>
                         </td>
                         <td className="whitespace-nowrap px-4 py-3.5 font-mono text-[11px] text-slate-600">
-                          {ev.deviceId}
+                          Device #{ev.deviceId}
                         </td>
                         <td className="whitespace-nowrap px-4 py-3.5">
                           <Badge variant="neutral">{ev.confidence || '—'}</Badge>
@@ -692,7 +737,7 @@ export function EventsPage() {
         {!loading && !error && meta.total > 0 && (
           <CardFooter className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
             <p>
-              Showing{' '}
+              {events.length} matches · Scanned{' '}
               <span className="font-semibold text-slate-900">
                 {formatNumber(rangeStart)}–{formatNumber(rangeEnd)}
               </span>{' '}
@@ -884,7 +929,7 @@ export function EventsPage() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 bg-white">
-                          {detail.attributes.map((attr) => {
+                          {detail.attributes.filter(attr=>!attr.isRedacted&&(!attr.isSensitive||attr.attributeKey==='pathClass')&&Object.hasOwn(SAFE_ATTRIBUTE_LABELS,attr.attributeKey)).map((attr) => {
                             const val = formatAttributeValue(attr);
                             const label = SAFE_ATTRIBUTE_LABELS[attr.attributeKey];
                             const isPolicyDecision =

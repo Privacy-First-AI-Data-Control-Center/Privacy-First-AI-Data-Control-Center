@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { projectSafeMetadata } from '../events/event-allowlist.js';
 import type { NormalizedAgentEvent } from '../events/event.schema.js';
 import type { QueueService } from '../queue/queue.service.js';
 import { AgentAuthService } from './agent-auth.service.js';
@@ -75,6 +76,8 @@ export interface BackendClientOptions {
   workspaceId?: number;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  queueScope?: string;
+  onRevoked?: () => void;
 }
 
 /**
@@ -83,13 +86,30 @@ export interface BackendClientOptions {
  * hardcoding unagreed backend-internal database schemas.
  */
 export class BackendClient {
+  // The ingest DTO rejects extra metadata. Keep local-only fields off wire;
+  // encode the receipt disposition and snapshot version in the bounded summary.
+  private toWire(event: NormalizedAgentEvent) {
+    const { enforcement, policyVersion, reasonCode, ...fields } = projectSafeMetadata(event.metadata);
+    const consumed = reasonCode === 'APPROVAL_CONSUMED';
+    const summary = [event.summary, enforcement, policyVersion, consumed && 'approval_consumed']
+      .filter(Boolean).join(' · ').slice(0, 1024);
+    return {
+      ...event, summary, correlationId: null,
+      source: { ...event.source, queueScope: undefined },
+      metadata: { ...fields, reasonCode: consumed ? undefined : reasonCode,
+        toolUseId: null, permissionMode: null, policyName: null },
+    };
+  }
+
   private readonly baseUrl: string;
   private readonly agentAuth: AgentAuthService;
   private readonly workspaceId?: number;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
 
-  constructor(options: BackendClientOptions) {
+  get revoked(): boolean { return this.agentAuth.isRevoked(); }
+
+  constructor(private readonly options: BackendClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
     this.agentAuth = options.agentAuthService;
     this.workspaceId = options.workspaceId;
@@ -238,7 +258,7 @@ export class BackendClient {
         deviceId: this.agentAuth.getDeviceId(),
         ...(this.workspaceId !== undefined ? { workspaceId: this.workspaceId } : {}),
         sentAt: new Date().toISOString(),
-        events,
+        events: events.map(event => this.toWire(event)),
       },
     });
   }
@@ -280,7 +300,9 @@ export class BackendClient {
       };
     }
 
-    const readyItems = queueService.getReadyEvents(batchLimit);
+    const readyItems = queueService.getReadyEvents(batchLimit).filter(({ event }) =>
+      event.source.queueScope === this.options.queueScope &&
+      ((!this.options.queueScope && !this.workspaceId) || event.source.deviceId === this.agentAuth.getDeviceId()));
     if (readyItems.length === 0) {
       return {
         attemptedCount: 0,
@@ -296,7 +318,12 @@ export class BackendClient {
 
     const response = await this.submitEventsBatch(events);
 
-    if (response.ok) {
+    const accepted = response.data?.acceptedCount;
+    const duplicates = response.data?.duplicateCount;
+    const confirmed = typeof accepted === 'number' && Number.isSafeInteger(accepted) && accepted >= 0 &&
+      typeof duplicates === 'number' && Number.isSafeInteger(duplicates) && duplicates >= 0 &&
+      accepted + duplicates === events.length;
+    if (response.ok && (confirmed || (!this.options.queueScope && response.data))) {
       const deliveredCount = queueService.acknowledgeDelivered(eventIds);
       return {
         attemptedCount: events.length,
@@ -322,9 +349,18 @@ export class BackendClient {
     };
   }
 
+  async approval(path: string, body?: Record<string, string>) {
+    const response = await this.request<Record<string, unknown>>({
+      method: body ? 'POST' : 'GET', path: `/agent/approvals${path}`,
+      requiresAgentCredential: true, body, timeoutMs: 700,
+    });
+    return response.ok ? response.data : null;
+  }
+
   private async request<T>(params: {
     method: 'GET' | 'POST';
     path: string;
+    timeoutMs?: number;
     requiresAgentCredential: boolean;
     extraHeaders?: Record<string, string>;
     body?: unknown;
@@ -355,7 +391,7 @@ export class BackendClient {
     }
 
     const controller = new AbortController();
-    const timeoutHandle = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timeoutHandle = setTimeout(() => controller.abort(), params.timeoutMs ?? this.timeoutMs);
 
     try {
       const response = await this.fetchImpl(`${this.baseUrl}${params.path}`, {
@@ -363,6 +399,7 @@ export class BackendClient {
         headers,
         body: params.body !== undefined ? JSON.stringify(params.body) : undefined,
         signal: controller.signal,
+        redirect: 'error',
       });
 
       let parsedData: T | null = null;
@@ -392,6 +429,7 @@ export class BackendClient {
 
       if (credentialRevoked) {
         this.agentAuth.markCredentialRevoked();
+        this.options.onRevoked?.();
       }
 
       const retryable =
@@ -407,14 +445,12 @@ export class BackendClient {
         retryable,
         credentialRevoked,
       };
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Network error contacting backend';
+    } catch {
       return {
         ok: false,
         statusCode: 0,
         data: null,
-        errorMessage: message,
+        errorMessage: 'Backend unavailable',
         retryable: true,
         credentialRevoked: false,
       };

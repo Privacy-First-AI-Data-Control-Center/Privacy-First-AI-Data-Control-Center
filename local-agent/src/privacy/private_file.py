@@ -13,6 +13,11 @@ import numpy as np
 import onnxruntime as ort
 from tokenizers import Tokenizer
 
+try:
+    from . import code_profile
+except ImportError:  # run as a script from src/privacy
+    import code_profile
+
 MODEL = Path(__file__).resolve().parents[2] / "pii_secret_bundle/onnx_fp32"
 LIMIT = 128 * 1024
 RULES = [
@@ -62,16 +67,23 @@ class Detector:
                         yield start, end
 
 
-def protect(text, detector):
+def protect(text, detector, path="", body_start=0):
+    """Mask text. For .ts paths text[body_start:] is parsed code and literals are masked, not
+    statements. Unsupported code raises code_profile.UnsupportedCode instead of guessing."""
+    code = code_profile.is_code(path)
     spans = list(detector.spans(text))
-    for rule in RULES:
-        spans.extend(match.span(1) for match in re.finditer(rule, text))
+    if code:
+        spans.extend(code_profile.collect(text, RULES, body_start)[1])
+    else:
+        spans.extend(span for _, span in code_profile.rule_matches(text, RULES))
     merged = []
     for start, end in sorted(spans):
         if merged and start <= merged[-1][1]:
             merged[-1] = merged[-1][0], max(end, merged[-1][1])
         else:
             merged.append((start, end))
+    if code:
+        code_profile.verify_document(text, merged, body_start)
 
     tokens = {}
     parts = []
@@ -115,17 +127,18 @@ def main():
     if len(raw) > LIMIT or b"\0" in raw:
         parser.error("Expected UTF-8 text up to 128 KiB")
     task = input("Task for Claude > ")
-    text = f"Task: {task}\n\nFile contents:\n{raw.decode('utf-8')}"
+    prefix = f"Task: {task}\n\nFile contents:\n"
+    text = prefix + raw.decode("utf-8")
     detector = Detector()
     if not args.send:
-        print(ascii(protect(text, detector)[0]))
+        print(ascii(protect(text, detector, str(args.file.absolute()), len(prefix))[0]))
         return
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         parser.error("Sending requires an interactive terminal")
     from automatic import inspect, read_path
     from vault import Vault
     path = read_path({"tool_input": {"file_path": str(args.file.absolute())}})
-    scan = inspect(text, detector, str(path))
+    scan = inspect(text, detector, str(path), body_start=len(prefix))
     vault = Vault()
     session = vault.get("manual", create=True)
     parts, cursor = [], 0

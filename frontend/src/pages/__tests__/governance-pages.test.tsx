@@ -26,6 +26,7 @@ vi.mock('../../lib/api', () => ({
   getApiErrorMessage: (err: unknown, fallback = 'An unexpected error occurred') =>
     err instanceof Error ? err.message : fallback,
   apiClient: {
+    request: vi.fn().mockResolvedValue([]),
     policies: {
       list: vi.fn(),
       create: vi.fn(),

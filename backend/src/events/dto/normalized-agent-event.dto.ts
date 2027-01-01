@@ -1,3 +1,4 @@
+import { CODES, POLICY_VERSION } from '../event-metadata.js';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -13,6 +14,7 @@ import {
   IsUUID,
   Max,
   MaxLength,
+  Matches,
   Min,
   MinLength,
   ValidateNested,
@@ -65,28 +67,28 @@ export class EventRedactionDto {
 export class SafeEventMetadataDto {
   @IsOptional()
   @IsString()
+  @Matches(POLICY_VERSION)
+  policyVersion?: string;
+
+  @IsOptional()
+  @IsIn(CODES.enforcement)
+  enforcement?: 'deny_requested' | 'monitor_only' | 'not_attempted' | 'rewrite_requested';
+
+  @IsOptional()
+  @IsString()
   @MaxLength(64)
   tool?: string | null;
 
   @IsOptional()
-  @IsIn(['pre_execution', 'completed', 'failed'])
+  @IsIn(CODES.phase)
   phase?: 'pre_execution' | 'completed' | 'failed';
 
   @IsOptional()
-  @IsIn(['read', 'write', 'edit', 'search', 'execute', 'network', 'tool'])
+  @IsIn(CODES.operation)
   operation?: 'read' | 'write' | 'edit' | 'search' | 'execute' | 'network' | 'tool';
 
   @IsOptional()
-  @IsIn([
-    'ENV_FILE',
-    'SSH_KEY_FILE',
-    'PRIVATE_KEY_FILE',
-    'CLOUD_CREDENTIAL_FILE',
-    'SYSTEM_AUTH_FILE',
-    'CONFIG_FILE',
-    'SOURCE_FILE',
-    'OTHER_FILE',
-  ])
+  @IsIn(CODES.pathClass)
   pathClass?: string | null;
 
   @IsOptional()
@@ -137,34 +139,19 @@ export class SafeEventMetadataDto {
   promptContentCaptured?: boolean;
 
   @IsOptional()
-  @IsIn([
-    'LOCALHOST',
-    'PUBLIC_DOCS',
-    'CODE_HOSTING',
-    'EXTERNAL_API',
-    'EXTERNAL_HOST',
-    'INVALID_URL',
-  ])
+  @IsIn(CODES.hostCategory)
   hostCategory?: string | null;
 
   @IsOptional()
-  @IsIn(['normal', 'elevated', 'high'])
+  @IsIn(CODES.commandRiskLevel)
   commandRiskLevel?: 'normal' | 'elevated' | 'high';
 
   @IsOptional()
-  @IsIn(['pending', 'success', 'failure'])
+  @IsIn(CODES.outcome)
   outcome?: 'pending' | 'success' | 'failure';
 
   @IsOptional()
-  @IsIn([
-    'NONE',
-    'PERMISSION_DENIED',
-    'NOT_FOUND',
-    'TIMEOUT',
-    'NETWORK_ERROR',
-    'VALIDATION_ERROR',
-    'TOOL_EXECUTION_FAILED',
-  ])
+  @IsIn(CODES.errorCode)
   errorCode?: string;
 
   @IsOptional()
@@ -194,7 +181,7 @@ export class SafeEventMetadataDto {
   inputKeyCount?: number;
 
   @IsOptional()
-  @IsIn(['ALLOW', 'WARN', 'REQUIRE_APPROVAL', 'REDACT', 'BLOCK'])
+  @IsIn(CODES.policyDecision)
   policyDecision?: 'ALLOW' | 'WARN' | 'REQUIRE_APPROVAL' | 'REDACT' | 'BLOCK';
 
   @IsOptional()
@@ -218,19 +205,7 @@ export class SafeEventMetadataDto {
   ruleId?: number | null;
 
   @IsOptional()
-  @IsIn([
-    'NO_MATCH',
-    'SENSITIVE_FILE_DENIED',
-    'DANGEROUS_COMMAND_DENIED',
-    'SECRET_REDACTED',
-    'APPROVAL_REQUIRED',
-    'APPROVAL_INVALID',
-    'REDACTION_UNSUPPORTED',
-    'REDACTION_VERIFICATION_FAILED',
-    'POLICY_INVALID',
-    'POLICY_MATCH_BLOCKED',
-    'POLICY_MATCH_WARNED',
-  ])
+  @IsIn(CODES.reasonCode)
   reasonCode?: string;
 
   @IsOptional()

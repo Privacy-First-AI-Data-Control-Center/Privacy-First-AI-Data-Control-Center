@@ -33,8 +33,14 @@ export const EnvSchema = z
       .string()
       .url('BACKEND_BASE_URL must be a valid URL')
       .refine(
-        (val) => val.startsWith('http://') || val.startsWith('https://'),
-        'BACKEND_BASE_URL must use http:// or https:// protocol',
+        (val) => {
+          if (!URL.canParse(val)) return false;
+          const url = new URL(val);
+          const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+          return !url.username && !url.password && !url.search && !url.hash &&
+            (url.protocol === 'https:' || (loopback && url.protocol === 'http:'));
+        },
+        'Use HTTPS or loopback HTTP without credentials, query or fragment',
       )
       .default('http://127.0.0.1:3001/api/v1'),
 

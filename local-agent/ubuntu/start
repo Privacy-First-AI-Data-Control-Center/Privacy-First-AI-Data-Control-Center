@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+umask 077
+unset NODE_OPTIONS NODE_PATH NODE_TLS_REJECT_UNAUTHORIZED
+cd "$(dirname "$(readlink -f "$0")")"
+if [ "$(id -u)" = 0 ]; then echo 'Run from your normal desktop account.' >&2; exit 1; fi
+mkdir -p "$HOME/.local/share/privacy-first-agent"
+exec 9>"$HOME/.local/share/privacy-first-agent/agent.lock"
+flock -n 9 || { zenity --info --text='Privacy First Agent is already open.'; exit 1; }
+exec ./bin/node --no-warnings ./ubuntu/desktop.mjs "$@"

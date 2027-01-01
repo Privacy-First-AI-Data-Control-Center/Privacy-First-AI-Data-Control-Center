@@ -1,3 +1,5 @@
+import { Presence } from '../components/Presence';
+import {useRefresh} from '../lib/live';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
@@ -13,10 +15,9 @@ import {
   Search,
   ShieldBan,
   ShieldCheck,
-  Terminal,
 } from 'lucide-react';
 import { useWorkspace } from '../context/WorkspaceContext';
-import { API_BASE_URL, apiClient, getApiErrorMessage } from '../lib/api';
+import { apiClient, getApiErrorMessage } from '../lib/api';
 import { formatDateTime, formatNumber, formatRelativeTime } from '../lib/format';
 import { hasPermission } from '../lib/rbac';
 import type {
@@ -83,16 +84,6 @@ function formatCountdown(expiresAt: string, nowMs: number): string {
   return `${mins}m ${String(secs).padStart(2, '0')}s`;
 }
 
-function buildApiOrigin(): string {
-  if (/^https?:\/\//i.test(API_BASE_URL)) {
-    return API_BASE_URL;
-  }
-  if (typeof window !== 'undefined' && window.location?.origin) {
-    return `${window.location.origin}${API_BASE_URL.startsWith('/') ? '' : '/'}${API_BASE_URL}`;
-  }
-  return `http://127.0.0.1:3000${API_BASE_URL.startsWith('/') ? '' : '/'}${API_BASE_URL}`;
-}
-
 export function DevicesPage() {
   const { activeWorkspace, activeWorkspaceId, activeRole } = useWorkspace();
 
@@ -126,7 +117,8 @@ export function DevicesPage() {
   const [codeData, setCodeData] = useState<EnrollmentCodeResponse | null>(null);
   const [codeLoading, setCodeLoading] = useState<boolean>(false);
   const [codeError, setCodeError] = useState<string | null>(null);
-  const [copiedTarget, setCopiedTarget] = useState<'token' | 'curl' | 'agent' | null>(null);
+  const [recovery,setRecovery]=useState(false);
+  const [copiedTarget, setCopiedTarget] = useState<'token' | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   // Revoke Confirmation Modal state
@@ -166,6 +158,7 @@ export function DevicesPage() {
     void fetchDevices(activeWorkspaceId, false);
   }, [activeWorkspaceId, fetchDevices]);
 
+  useRefresh(()=>{if(activeWorkspaceId&&!loading&&!refreshing)void fetchDevices(activeWorkspaceId,true)});
   // Countdown tick while One-Time Enrollment Code modal is open
   useEffect(() => {
     if (!codeModalDevice || !codeData?.expiresAt) return;
@@ -305,7 +298,7 @@ export function DevicesPage() {
     setCopiedTarget(null);
   }, []);
 
-  const handleCopyText = async (text: string, target: 'token' | 'curl' | 'agent') => {
+  const handleCopyText = async (text: string, target: 'token') => {
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
@@ -383,38 +376,6 @@ export function DevicesPage() {
   }
 
   const issuedToken = codeData?.enrollmentToken ?? codeData?.enrollmentCode ?? '';
-  const apiOrigin = buildApiOrigin();
-
-  const curlSnippet =
-    codeModalDevice && issuedToken
-      ? [
-          `curl -X POST "${apiOrigin}/agent/enrollments/complete" \\`,
-          `  -H "Content-Type: application/json" \\`,
-          `  -d '{`,
-          `    "enrollmentToken": "${issuedToken}",`,
-          `    "deviceId": ${codeData?.deviceId ?? codeModalDevice.id},`,
-          `    "installationId": "inst-${codeModalDevice.id}-01",`,
-          `    "agentVersion": "1.0.0",`,
-          `    "deviceName": "${codeModalDevice.deviceName}",`,
-          `    "platform": "${codeModalDevice.platform}",`,
-          `    "osVersion": "${codeModalDevice.osVersion}",`,
-          `    "hostName": "${codeModalDevice.hostName}"`,
-          `  }'`,
-        ].join('\n')
-      : '';
-
-  const localAgentSnippet =
-    codeModalDevice && issuedToken
-      ? [
-          `# Inside local-agent/ on workstation "${codeModalDevice.hostName}"`,
-          `export BACKEND_BASE_URL="${apiOrigin}"`,
-          `export AGENT_WORKSPACE_ID="${codeData?.workspaceId ?? activeWorkspaceId}"`,
-          `export AGENT_DEVICE_ID="${codeData?.deviceId ?? codeModalDevice.id}"`,
-          `export AGENT_ENROLLMENT_TOKEN="${issuedToken}"`,
-          `npm run setup:hooks && npm start`,
-        ].join('\n')
-      : '';
-
   return (
     <div className="space-y-6">
       {activeRole === 'VIEWER' && <ReadOnlyNotice role={activeRole} />}
@@ -438,6 +399,7 @@ export function DevicesPage() {
         </div>
       )}
 
+      <Presence devices={devices}/>
       {/* Device Summary KPI Row */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
@@ -450,7 +412,7 @@ export function DevicesPage() {
         <StatCard
           label="Active Agents"
           value={formatNumber(counts.active)}
-          subtitle="Enforcing local guardrails"
+          subtitle="Enrolled · see status for live coverage"
           tone="emerald"
           icon={<ShieldCheck className="h-5 w-5" />}
         />
@@ -490,7 +452,8 @@ export function DevicesPage() {
               </button>
 
               <RoleGate permission="devices:manage">
-                <button
+                <button aria-expanded={recovery} className="text-sm font-semibold text-indigo-700" onClick={()=>setRecovery(!recovery)}>Advanced recovery</button>
+                {recovery&&<button
                   type="button"
                   onClick={() => {
                     setNewlyEnrolledDevice(null);
@@ -501,7 +464,7 @@ export function DevicesPage() {
                 >
                   <Plus className="h-3.5 w-3.5" />
                   Enroll Device
-                </button>
+                </button>}
               </RoleGate>
             </div>
           }
@@ -575,22 +538,11 @@ export function DevicesPage() {
                 }
                 description={
                   devices.length === 0
-                    ? 'Enroll a developer workstation and issue a single-use enrollment code to connect the local privacy agent.'
+                    ? 'Choose Connect on the desktop to start pairing. Your computer will appear here after the agent connects.'
                     : 'Adjust your search term or status filter to view other workspace devices.'
                 }
                 action={
-                  devices.length === 0 ? (
-                    <RoleGate permission="devices:manage">
-                      <button
-                        type="button"
-                        onClick={() => setEnrollOpen(true)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        Enroll First Device
-                      </button>
-                    </RoleGate>
-                  ) : (
+                  devices.length === 0 ? undefined : (
                     <button
                       type="button"
                       onClick={() => {
@@ -673,7 +625,7 @@ export function DevicesPage() {
                               </button>
 
                               <RoleGate permission="devices:manage">
-                                <button
+                                {recovery&&<button
                                   type="button"
                                   disabled={isRevoked}
                                   title={
@@ -686,7 +638,7 @@ export function DevicesPage() {
                                 >
                                   <KeyRound className="h-3 w-3" />
                                   Issue Code
-                                </button>
+                                </button>}
 
                                 <button
                                   type="button"
@@ -745,7 +697,7 @@ export function DevicesPage() {
               <RoleGate permission="devices:manage">
                 {selectedDevice.deviceStatus !== 'REVOKED' && (
                   <>
-                    <button
+                    {recovery&&<button
                       type="button"
                       onClick={() => {
                         const target = selectedDevice;
@@ -756,7 +708,7 @@ export function DevicesPage() {
                     >
                       <KeyRound className="h-3.5 w-3.5" />
                       Issue Enrollment Code
-                    </button>
+                    </button>}
                     <button
                       type="button"
                       onClick={() => {
@@ -857,7 +809,7 @@ export function DevicesPage() {
                 <EmptyState
                   icon={<Cpu className="h-5 w-5" />}
                   title="No agent installations registered"
-                  description="Issue a one-time enrollment code and complete local agent pairing on this workstation to activate protection."
+                  description="Complete pairing on the computer, then configure and test the tools you want to protect."
                   className="py-8"
                 />
               ) : (
@@ -1166,65 +1118,7 @@ export function DevicesPage() {
                 </p>
               </div>
 
-              {/* Local Agent CLI Snippet */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50">
-                <div className="flex items-center justify-between border-b border-slate-200 px-3.5 py-2">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
-                    <Terminal className="h-3.5 w-3.5 text-indigo-600" />
-                    local-agent Enrollment Setup
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyText(localAgentSnippet, 'agent')}
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                  >
-                    {copiedTarget === 'agent' ? (
-                      <>
-                        <Check className="h-3 w-3 text-emerald-600" />
-                        Copied
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3 w-3" />
-                        Copy
-                      </>
-                    )}
-                  </button>
-                </div>
-                <pre className="overflow-x-auto p-3.5 font-mono text-[11px] leading-relaxed text-slate-800">
-                  {localAgentSnippet}
-                </pre>
-              </div>
-
-              {/* Direct cURL Exchange Snippet */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50">
-                <div className="flex items-center justify-between border-b border-slate-200 px-3.5 py-2">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
-                    <Terminal className="h-3.5 w-3.5 text-slate-600" />
-                    Direct Enrollment Exchange (cURL)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyText(curlSnippet, 'curl')}
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                  >
-                    {copiedTarget === 'curl' ? (
-                      <>
-                        <Check className="h-3 w-3 text-emerald-600" />
-                        Copied
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3 w-3" />
-                        Copy cURL
-                      </>
-                    )}
-                  </button>
-                </div>
-                <pre className="overflow-x-auto p-3.5 font-mono text-[11px] leading-relaxed text-slate-800">
-                  {curlSnippet}
-                </pre>
-              </div>
+              <p className="text-sm">Use this one-time code only with a trusted agent supporting manual enrollment. Never paste credentials into a terminal, chat or support ticket. Clear your clipboard after use.</p>
             </>
           )}
         </div>

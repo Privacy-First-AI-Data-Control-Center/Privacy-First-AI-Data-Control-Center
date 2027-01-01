@@ -548,6 +548,10 @@ export class PolicyService {
     const normalizedCommandRisk = input.commandRiskLevel?.trim().toLowerCase();
 
     let checkedConstraintCount = 0;
+    if (Array.isArray(cond.deviceIds) && cond.deviceIds.length) {
+      if (!input.deviceId || !cond.deviceIds.map(String).includes(input.deviceId)) return false;
+      checkedConstraintCount++;
+    }
 
     if (condSensitive.length > 0) {
       checkedConstraintCount++;

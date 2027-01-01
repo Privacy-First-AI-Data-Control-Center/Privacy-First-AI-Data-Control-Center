@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes,createHash } from 'node:crypto';
 import {
   BadRequestException,
   ForbiddenException,
@@ -476,7 +476,7 @@ export class AgentService {
       schemaVersion: 1,
       workspaceId,
       deviceId: deviceId ?? null,
-      version: `v${maxVersion}`,
+      version: `v${maxVersion}-${createHash('sha256').update(JSON.stringify(policiesWithRules)).digest('hex').slice(0,16)}`,
       issuedAt: issuedAt.toISOString(),
       expiresAt: expiresAt.toISOString(),
       syncedAt: issuedAt.toISOString(),

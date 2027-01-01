@@ -1,3 +1,4 @@
+import {useRefresh} from '../lib/live';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertOctagon,
@@ -173,14 +174,14 @@ export function AlertsPage() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
 
-  const loadAlertsData = useCallback(async () => {
+  const loadAlertsData = useCallback(async (silent=false) => {
     if (!activeWorkspaceId) {
       setAlerts([]);
       setStats(null);
       return;
     }
 
-    setLoading(true);
+    if(!silent)setLoading(true);
     setError(null);
 
     try {
@@ -206,6 +207,7 @@ export function AlertsPage() {
   useEffect(() => {
     void loadAlertsData();
   }, [loadAlertsData]);
+  useRefresh(()=>{if(!loading)void loadAlertsData(true)});
 
   useEffect(() => {
     if (!activeWorkspaceId || !canManage) {

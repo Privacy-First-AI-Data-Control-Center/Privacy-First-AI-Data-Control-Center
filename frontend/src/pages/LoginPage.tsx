@@ -20,7 +20,7 @@ interface LoginLocationState {
   notice?: string;
 }
 
-export function LoginPage() {
+export function LoginPage({pairing=false}:{pairing?:boolean}={}) {
   const { isAuthenticated, isLoading, login } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
@@ -32,8 +32,10 @@ export function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const target = state.from?.pathname;
+  const redirectTo = pairing ? '/pair' : target && /^\/[a-z-]*$/.test(target) && target !== '/login' ? target : '/';
   if (!isLoading && isAuthenticated) {
-    return <Navigate to="/" replace />;
+    return <Navigate to={redirectTo} replace />;
   }
 
   const handleSubmit = async (event: FormEvent) => {
@@ -52,9 +54,6 @@ export function LoginPage() {
     setError(null);
     try {
       await login({ userId: trimmedId, password });
-      const redirectTo = state.from?.pathname && state.from.pathname !== '/login'
-        ? state.from.pathname
-        : '/';
       navigate(redirectTo, { replace: true });
     } catch (err) {
       setError(getApiErrorMessage(err, 'Invalid credentials. Please try again.'));
@@ -162,7 +161,7 @@ export function LoginPage() {
           <div className="rounded-2xl border border-slate-200/90 bg-white p-7 shadow-sm sm:p-8">
             <div>
               <h1 className="text-xl font-semibold tracking-tight text-slate-900">
-                Sign in to your account
+                {pairing ? 'Sign in to review pairing' : 'Sign in to your account'}
               </h1>
               <p className="mt-1.5 text-xs text-slate-500">
                 Use your registered username or email address to access your

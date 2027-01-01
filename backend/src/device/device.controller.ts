@@ -1,4 +1,6 @@
+import {ControlAuditInterceptor} from '../common/interceptors/control-audit.interceptor.js';
 import {
+  UseInterceptors,
   Body,
   Controller,
   Get,
@@ -25,6 +27,7 @@ import { AgentInstallations } from '../agent/entity/agent-installations.js';
 
 @ApiTags('Workspace Devices (Member 1)')
 @Controller(['workspaces/:workspaceId/devices', 'workspaces/:workspaceId/device'])
+@UseInterceptors(ControlAuditInterceptor)
 @UseGuards(JwtGuard, WorkspaceRoleGuard)
 export class DeviceController {
   constructor(private readonly deviceService: DeviceService) {}

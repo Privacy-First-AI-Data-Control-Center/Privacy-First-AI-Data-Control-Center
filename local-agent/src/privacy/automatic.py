@@ -135,48 +135,79 @@ class PolicyWorker:
             raise TimeoutError("Policy worker deadline")
 
 
-def inspect(text, detector, path="", policy=None, cache=None, session=None):
-    """Scan text, then always ask the managed policy. The cache only skips detection work."""
+CATEGORIES = ("EMAIL", "SECRET_KEY", "AUTH_TOKEN", "PRIVATE_KEY", "SECRET_KEY")
+
+
+def inspect(text, detector, path="", policy=None, body_start=0, cache=None, session=None):
+    """Scan text, then always ask the managed policy. The cache only skips detection work.
+
+    For .ts files text[body_start:] is parsed code: the assignment rule is replaced by Babel
+    literal spans, every other finding is kept, the gate detects on the full text, and the
+    gate's final spans must verify against the parsed program or the call raises."""
     if __package__:
         from .private_file import RULES
         from .scan_cache import validate_scan, version_key
+        from . import code_profile
     else:
         from private_file import RULES
         from scan_cache import validate_scan, version_key
-    import re
+        import code_profile
+    if len(RULES) != len(CATEGORIES):
+        raise ValueError("Rule categories out of sync")
     if len(text.encode()) > MAX_TEXT or "\0" in text:
         raise ValueError("Invalid text")
+    code = code_profile.is_code(path)
+    if code and not (type(body_start) is int and 0 <= body_start <= len(text)):
+        raise ValueError("Invalid body start")
 
     def scan():
         labels = set()
         spans = [tuple(s) if isinstance(s, list) else s
                  for s in (detector.spans(text, labels) if text else [])]
-        for category, rule in zip(("EMAIL","SECRET_KEY","AUTH_TOKEN","PRIVATE_KEY","SECRET_KEY"), RULES, strict=True):
-            for match in re.finditer(rule, text):
-                labels.add(category)
-                spans.append(match.span(1))
+        if code:
+            indexes, found, literals = code_profile.collect(text, RULES, body_start, ROOT)
+            labels.update(CATEGORIES[index] for index in indexes)
+            if literals:
+                labels.add("SECRET_KEY")
+            spans.extend(found)
+        else:
+            for index, span in code_profile.rule_matches(text, RULES):
+                labels.add(CATEGORIES[index])
+                spans.append(span)
         return spans, labels
 
     kind = "file" if path else "prompt"
+    # The code profile changes rule handling, so the same text read as .ts or as plain text,
+    # or with another body offset, never shares an entry.
+    profile = ("ts", body_start) if code else ("plain",)
     versions = version_key(getattr(detector, "versions", None))
     if cache is not None and session is not None and versions:
-        spans, labels = cache.scan(session, (str(PROJECT), kind, *versions), text, scan)
+        spans, labels = cache.scan(session, (str(PROJECT), kind, *profile, *versions), text, scan)
     else:
         spans, labels = map(list, validate_scan(text, *scan()))
+    # Keep the validated tuples separate from the list handed to an in-process policy.
     payload = dict(tool="Read" if path else "UserPromptSubmit", path=path,
-                   text=text, labels=labels, spans=spans)
+                   text=text, labels=labels, spans=list(spans))
+    if code:
+        payload["codeStart"] = body_start
     try:
         if policy is not None:
-            return policy.inspect(payload)
-        result = subprocess.run(["node", "--import", "tsx", "src/privacy/gate-cli.ts"],
-                                cwd=ROOT, input=json.dumps(payload), text=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                timeout=12, check=True)
-        return json.loads(result.stdout)
+            result = policy.inspect(payload)
+        else:
+            result = json.loads(subprocess.run(
+                ["node", "--import", "tsx", "src/privacy/gate-cli.ts"],
+                cwd=ROOT, input=json.dumps(payload), text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=12, check=True).stdout)
+        if code:
+            # Recheck coverage and placement on every reply, including cache hits.
+            code_profile.verify_document(text, result["spans"], body_start, ROOT, required=spans)
+        return result
     except Exception:
-        # Any policy error (refusal, expiry, revocation, unreachable, worker failure) drops every
-        # session's cached detection work now. An expired snapshot surfaces as a refusal, so the
-        # exit code cannot separate the cases. The next request still goes to the policy.
+        # Any policy error (refusal, expiry, revocation, unreachable, worker failure) or failed
+        # edit verification drops every session's cached detection work now. An expired snapshot
+        # surfaces as a refusal, so the exit code cannot separate the cases. The next request
+        # still goes to the policy.
         if cache is not None:
             cache.clear()
         raise
@@ -244,7 +275,7 @@ def decide(event, detector, vault, policy=None, cache=None):
         with path.open("rb") as source:
             raw = source.read(MAX_TEXT+1)
         text = raw.decode("utf-8").replace("\r\n", "\n")
-        decision = inspect(text, detector, str(path), policy, cache, sid)
+        decision = inspect(text, detector, str(path), policy, cache=cache, session=sid)
         # Bind the exact inspected bytes to one invocation. Never cache the file.
         if len(decision["spans"]) > 2048:
             return BLOCK

@@ -24,6 +24,7 @@ const HOOK_ROUTES: ReadonlyArray<{ path: string; connector: ConnectorSlug }> = [
   { path: '/hooks/claude-code', connector: 'claude-code' },
   { path: '/hooks/antigravity', connector: 'antigravity' },
   { path: '/hooks/gemini-cli', connector: 'gemini-cli' },
+  { path: '/hooks/codex', connector: 'codex' },
   { path: '/hooks/cursor', connector: 'cursor' },
 ];
 
@@ -75,161 +76,50 @@ export async function registerClaudeCodeRoute(
             ? approvalIdHeader.trim()
             : undefined;
 
-        const evaluation = policyEngine?.evaluateHook(parseResult.data, connector, {
-          approvalId,
+        let evaluation;
+        let receipt;
+        try {
+          evaluation = await policyEngine?.decide(parseResult.data, connector, {
+            approvalId, ...hookHandler.inspectionContext(parseResult.data, connector),
+          });
+          receipt = await hookHandler.handleHookPayload(parseResult.data, connector, evaluation);
+        } catch {
+          request.log.error({ connector }, 'Hook inspection or encrypted queue unavailable');
+          if (parseResult.data.hook_event_name !== 'PreToolUse' || evaluation?.monitorOnly) {
+            return reply.code(503).send({ status: 'error', queued: false });
+          }
+          const reason = 'Inspection or encrypted storage unavailable. Check agent health and retry.';
+          return reply.code(200).send({ status: 'blocked', decision: 'block', enforcement: 'deny_requested',
+            connector, hookEventName: 'PreToolUse', queued: false, reasonCode: 'POLICY_INVALID', reason,
+            hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
+          });
+        }
+
+        if (parseResult.data.hook_event_name !== 'PreToolUse' || !evaluation) {
+          return reply.code(202).send(receipt);
+        }
+        const { decision, policyId, policyName, ruleId, reasonCode, reason, policyVersion } = evaluation;
+        const result = { ...receipt, policyId, policyName, ruleId, reasonCode, policyVersion };
+        request.log.info({ connector, decision, policyId, ruleId, reasonCode }, 'Local policy decision');
+        if (evaluation.monitorOnly) {
+          return reply.code(202).send({ ...result, policyDecision: decision, enforcement: 'monitor_only' });
+        }
+        if (decision === 'BLOCK' || decision === 'REQUIRE_APPROVAL') {
+          return reply.code(200).send({ ...result,
+            status: decision === 'BLOCK' ? 'blocked' : 'approval_required',
+            decision: decision.toLowerCase(), enforcement: 'deny_requested', reason,
+            hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
+          });
+        }
+        if (decision === 'REDACT') {
+          return reply.code(200).send({ ...result, status: 'rewrite_requested', decision: 'redact',
+            enforcement: 'rewrite_requested', reason,
+            hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: evaluation.redactedToolInput },
+          });
+        }
+        return reply.code(202).send({ ...result, decision: decision.toLowerCase(), enforcement: 'not_attempted',
+          ...(decision === 'WARN' ? { systemMessage: reason } : {}),
         });
-        const receipt = await hookHandler.handleHookPayload(parseResult.data, connector, evaluation);
-
-        if (evaluation && evaluation.decision === 'BLOCK') {
-          const reason =
-            evaluation.reason ?? 'Blocked by active workspace privacy policy.';
-
-          // Never log matchedValue, raw reason with user inputs, request.body, or tool_input
-          request.log.warn(
-            {
-              requestId: request.id,
-              receiptId: receipt.receiptId,
-              eventId: receipt.eventId,
-              connector: receipt.connector,
-              hookEventName: receipt.hookEventName,
-              toolName: receipt.toolName,
-              decision: 'BLOCK',
-              policyId: evaluation.policyId,
-              ruleId: evaluation.ruleId,
-              reasonCode: evaluation.reasonCode,
-            },
-            'AI action denied by local policy',
-          );
-
-          return reply.code(200).send({
-            ...receipt,
-            status: 'blocked',
-            decision: 'block',
-            policyId: evaluation.policyId,
-            policyName: evaluation.policyName,
-            ruleId: evaluation.ruleId,
-            reasonCode: evaluation.reasonCode,
-            reason,
-            hookSpecificOutput: {
-              hookEventName: 'PreToolUse',
-              permissionDecision: 'deny',
-              permissionDecisionReason: reason,
-            },
-          });
-        }
-
-        if (evaluation && evaluation.decision === 'REQUIRE_APPROVAL') {
-          const reason =
-            evaluation.reason ?? 'Action requires explicit approval before execution.';
-
-          request.log.warn(
-            {
-              requestId: request.id,
-              receiptId: receipt.receiptId,
-              eventId: receipt.eventId,
-              connector: receipt.connector,
-              hookEventName: receipt.hookEventName,
-              toolName: receipt.toolName,
-              decision: 'REQUIRE_APPROVAL',
-              policyId: evaluation.policyId,
-              ruleId: evaluation.ruleId,
-              reasonCode: evaluation.reasonCode,
-              approvalId: evaluation.approvalId,
-            },
-            'AI action denied pending explicit approval',
-          );
-
-          return reply.code(200).send({
-            ...receipt,
-            status: 'approval_required',
-            decision: 'require_approval',
-            policyId: evaluation.policyId,
-            policyName: evaluation.policyName,
-            ruleId: evaluation.ruleId,
-            reasonCode: evaluation.reasonCode,
-            approvalId: evaluation.approvalId,
-            actionFingerprint: evaluation.actionFingerprint,
-            reason,
-            hookSpecificOutput: {
-              hookEventName: 'PreToolUse',
-              permissionDecision: 'deny',
-              permissionDecisionReason: reason,
-            },
-          });
-        }
-
-        if (evaluation && evaluation.decision === 'REDACT') {
-          const reason =
-            evaluation.reason ?? 'Sensitive data sanitized locally before proceeding.';
-
-          request.log.info(
-            {
-              requestId: request.id,
-              receiptId: receipt.receiptId,
-              eventId: receipt.eventId,
-              connector: receipt.connector,
-              hookEventName: receipt.hookEventName,
-              toolName: receipt.toolName,
-              decision: 'REDACT',
-              policyId: evaluation.policyId,
-              ruleId: evaluation.ruleId,
-              reasonCode: evaluation.reasonCode,
-              redactedCount: evaluation.redactedCount ?? 0,
-            },
-            'AI tool input sanitized locally by redaction policy',
-          );
-
-          return reply.code(200).send({
-            ...receipt,
-            status: 'redacted',
-            decision: 'redact',
-            policyId: evaluation.policyId,
-            policyName: evaluation.policyName,
-            ruleId: evaluation.ruleId,
-            reasonCode: evaluation.reasonCode,
-            reason,
-            hookSpecificOutput: {
-              hookEventName: 'PreToolUse',
-              permissionDecision: 'allow',
-              updatedInput: evaluation.redactedToolInput,
-            },
-          });
-        }
-
-        if (evaluation && evaluation.decision === 'WARN') {
-          request.log.warn(
-            {
-              requestId: request.id,
-              receiptId: receipt.receiptId,
-              eventId: receipt.eventId,
-              connector: receipt.connector,
-              toolName: receipt.toolName,
-              decision: 'WARN',
-              policyId: evaluation.policyId,
-              ruleId: evaluation.ruleId,
-              reasonCode: evaluation.reasonCode,
-            },
-            'Policy warning triggered for AI tool call',
-          );
-        }
-
-        request.log.info(
-          {
-            requestId: request.id,
-            receiptId: receipt.receiptId,
-            eventId: receipt.eventId,
-            connector: receipt.connector,
-            hookEventName: receipt.hookEventName,
-            eventType: receipt.eventType,
-            category: receipt.category,
-            severity: receipt.severity,
-            toolName: receipt.toolName,
-            sessionId: receipt.sessionId,
-          },
-          'Accepted and mapped AI tool hook event',
-        );
-
-        return reply.code(202).send(receipt);
       },
     );
   }

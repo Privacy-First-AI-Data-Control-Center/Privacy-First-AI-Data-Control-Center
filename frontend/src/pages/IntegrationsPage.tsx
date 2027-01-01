@@ -1,3 +1,4 @@
+import { Presence } from '../components/Presence';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
@@ -69,16 +70,16 @@ const VERIFIED_CONNECTOR_MATRIX: readonly CapabilityMatrixRow[] = [
   {
     slug: 'claude-code',
     name: 'Claude Code',
-    verificationBadge: 'PreToolUse Deny Verified',
-    verifiedPrimary: true,
-    preActionHook: { label: 'Verified (PreToolUse)', variant: 'success' },
-    denyAction: { label: 'Verified (PreToolUse deny)', variant: 'success' },
+    verificationBadge: 'PreToolUse adapter',
+
+    preActionHook: { label: 'PreToolUse', variant: 'info' },
+    denyAction: { label: 'Deny response available', variant: 'info' },
     rewriteInput: {
       label: 'Fail-closed (Disabled)',
       detail: 'Defaults to BLOCK unless client rewrite is explicitly verified',
     },
     observeResult: 'Supported (PostToolUse sanitized metadata)',
-    offlineEnforcement: 'Supported (<5ms local cache + SQLite queue)',
+    offlineEnforcement: 'Local cache when connected to hook',
   },
   {
     slug: 'cursor',
@@ -422,6 +423,7 @@ export function IntegrationsPage() {
 
   return (
     <div className="space-y-6">
+      <Presence/>
       {activeRole === 'VIEWER' && <ReadOnlyNotice role={activeRole} />}
 
       {notice && (
@@ -848,11 +850,11 @@ export function IntegrationsPage() {
       {/* Section 3: Verified Connector Capability & Bypass Matrix */}
       <Card>
         <CardHeader
-          title="Verified Connector Capability & Bypass Matrix"
-          subtitle="Honest local enforcement guarantees across supported AI coding assistants (fail-closed defaults)."
+          title="Adapter reference & limitations"
+          subtitle="Adapter design only. Check computer status above for actual hook coverage. A connection test does not verify prevention."
           action={
             <Badge variant="indigo" size="md">
-              Fail-Closed Enforcement
+              Not device verification
             </Badge>
           }
         />

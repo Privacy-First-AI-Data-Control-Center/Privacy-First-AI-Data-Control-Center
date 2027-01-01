@@ -1,3 +1,5 @@
+import { RemoteApproval } from './remote-approval.js';
+import type { SnapshotStore } from './snapshot-store.js';
 import { z } from 'zod';
 import type { BackendClient } from '../backend/backend-client.js';
 import type { ConnectorSlug } from '../connectors/claude-code/event-mapper.js';
@@ -112,6 +114,8 @@ export interface PolicySnapshotMeta {
 }
 
 export interface PolicyEvaluationResult {
+  policyVersion?: string;
+  monitorOnly?: boolean;
   decision: PolicyRuleEffect;
   policyId: number | null;
   policyVersionId: number | null;
@@ -132,6 +136,7 @@ interface CompiledMatcher {
 
 interface CompiledRule {
   rule: ActivePolicyRule;
+  deviceIds: readonly string[];
   connectors: readonly string[];
   tools: readonly string[];
   sensitiveTypes: readonly string[];
@@ -162,14 +167,15 @@ function asStringArray(value: unknown): string[] {
   return [];
 }
 
-function compilePatternStrict(pattern: string): CompiledMatcher {
+function compilePatternStrict(pattern: string, file = false): CompiledMatcher {
   const trimmed = pattern.trim();
   if (!trimmed || trimmed.length > MAX_PATTERN_LENGTH) {
     throw new Error(`Invalid pattern length (must be 1..${MAX_PATTERN_LENGTH} chars)`);
   }
 
   // Regex literal format: /pattern/flags
-  if (trimmed.startsWith('/') && trimmed.lastIndexOf('/') > 0) {
+  if (trimmed.startsWith('/') && trimmed.lastIndexOf('/') > 0 &&
+      (!file || /^[gimsuvy]*$/.test(trimmed.slice(trimmed.lastIndexOf('/') + 1)))) {
     const lastSlash = trimmed.lastIndexOf('/');
     const body = trimmed.slice(1, lastSlash);
     const flags = trimmed.slice(lastSlash + 1) || 'i';
@@ -179,28 +185,32 @@ function compilePatternStrict(pattern: string): CompiledMatcher {
     if (!isSafeRegexBody(body)) {
       throw new Error('Rejected potentially catastrophic regex pattern');
     }
-    const safeFlags = flags.replace(/g/g, '');
+    const safeFlags = flags.replace(/[gy]/g, '');
     const compiled = new RegExp(body, safeFlags);
     return { test: (target: string) => compiled.test(target) };
   }
 
-  // Glob with * wildcard
-  if (trimmed.includes('*')) {
-    const starCount = (trimmed.match(/\*/g) ?? []).length;
-    if (starCount > 8) {
-      throw new Error('Too many wildcards in glob pattern');
+  // Unanchored glob: scan each segment once, without regex backtracking.
+  const fold = (value: string) => (file ? value.replace(/\\/g, '/') : value).toLowerCase();
+  const parts = fold(trimmed).split('*');
+  if (parts.length > 9) throw new Error('Too many wildcards in glob pattern');
+  return { test(target) {
+    const text = fold(target);
+    let offset = 0;
+    for (const part of parts) {
+      const found = text.indexOf(part, offset);
+      if (found < 0) return false;
+      offset = found + part.length;
     }
-    const escaped = trimmed.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
-    const compiled = new RegExp(escaped, 'i');
-    return { test: (target: string) => compiled.test(target) };
-  }
-
-  const lowerPattern = trimmed.toLowerCase();
-  return { test: (target: string) => target.toLowerCase().includes(lowerPattern) };
+    return true;
+  } };
 }
 
 function compileRule(rule: ActivePolicyRule): CompiledRule {
   const cond = rule.condition ?? {};
+  const deviceIds = cond.deviceIds === undefined ? [] : z.array(
+    z.union([z.number().int().positive(), z.string().trim().min(1).max(128)]),
+  ).min(1).max(1000).parse(cond.deviceIds).map(String);
   const connectors = [
     ...asStringArray(cond.connectors),
     ...asStringArray(cond.integrations),
@@ -241,14 +251,15 @@ function compileRule(rule: ActivePolicyRule): CompiledRule {
 
   return {
     rule,
+    deviceIds,
     connectors,
     tools,
     sensitiveTypes: [...asStringArray(cond.sensitiveTypes), ...asStringArray(cond.sensitiveType),
       ...asStringArray(cond.categories)].map(s => s.toLowerCase()),
     eventTypes: [...asStringArray(cond.eventTypes), ...asStringArray(cond.eventType)].map(s => s.toLowerCase()),
-    fileMatchers: rawFilePatterns.map(compilePatternStrict),
-    commandMatchers: rawCommandPatterns.map(compilePatternStrict),
-    genericMatchers: rawGenericPatterns.map(compilePatternStrict),
+    fileMatchers: rawFilePatterns.map(pattern => compilePatternStrict(pattern, true)),
+    commandMatchers: rawCommandPatterns.map(pattern => compilePatternStrict(pattern)),
+    genericMatchers: rawGenericPatterns.map(pattern => compilePatternStrict(pattern)),
   };
 }
 
@@ -276,7 +287,7 @@ function extractInspectableInputs(
   for (const key of fileKeys) {
     const val = input[key];
     if (typeof val === 'string' && val.trim()) {
-      filePaths.push(val.trim().slice(0, 4096));
+      filePaths.push(val.trim().slice(0, MAX_INSPECT_CHARS));
     }
   }
 
@@ -284,7 +295,7 @@ function extractInspectableInputs(
   for (const key of commandKeys) {
     const val = input[key];
     if (typeof val === 'string' && val.trim()) {
-      commands.push(val.trim().slice(0, 8192));
+      commands.push(val.trim().slice(0, MAX_INSPECT_CHARS));
     }
   }
 
@@ -298,7 +309,24 @@ function extractInspectableInputs(
   return { filePaths, commands, rawText };
 }
 
+const DownloadSchema = z.object({
+  schemaVersion: z.literal(1),
+  version: z.string().regex(/^v\d{1,16}-[a-f0-9]{16}$/i),
+  workspaceId: z.number().int().positive(),
+  deviceId: z.string().min(1),
+  issuedAt: z.iso.datetime(),
+  expiresAt: z.iso.datetime(),
+  total: z.number().int().nonnegative(),
+  policies: z.array(ActivePolicyRecordSchema).max(1000),
+});
+
+type SyncResult = { ok: boolean; total: number; errorMessage: string | null };
+
 export interface PolicyEngineOptions {
+  workspaceId?: number;
+  managed?: boolean;
+  store?: SnapshotStore;
+  storageLocked?: boolean;
   backendClient?: BackendClient;
   approvalService?: ApprovalService;
   redactionService?: RedactionService;
@@ -340,14 +368,33 @@ export class PolicyEngineService {
   private readonly deviceId: string;
   private readonly now: () => number;
 
-  constructor(options: PolicyEngineOptions = {}) {
+  private readonly remote?: RemoteApproval;
+  private restartRequired = false;
+
+  public requireRestart(): void { this.restartRequired = true; }
+
+  private syncState: 'pending' | 'applied' | 'failed' | 'stale' = 'pending';
+  private pending?: Promise<SyncResult>;
+
+  constructor(private readonly options: PolicyEngineOptions = {}) {
     this.backendClient = options.backendClient;
+    if (options.managed && options.backendClient) this.remote = new RemoteApproval(options.backendClient);
     this.approvalService = options.approvalService ?? new ApprovalService({ now: options.now });
     this.redactionService = options.redactionService ?? new RedactionService();
     this.connectorCapabilities = options.connectorCapabilities;
     this.redactionFallbackMode = options.redactionFallbackMode ?? 'block';
     this.deviceId = options.deviceId ?? 'local-unregistered-device';
     this.now = options.now ?? (() => Date.now());
+    if (options.storageLocked) this.syncState = 'failed';
+    try {
+      const cached = options.store?.read();
+      if (cached) {
+        this.install(cached, true);
+        this.syncState = 'stale';
+      }
+    } catch {
+      this.syncState = 'failed';
+    }
   }
 
   public getApprovalService(): ApprovalService {
@@ -461,47 +508,87 @@ export class PolicyEngineService {
     };
   }
 
-  public async syncFromBackend(): Promise<{
-    ok: boolean;
-    total: number;
-    errorMessage: string | null;
-  }> {
-    if (!this.backendClient) {
-      return {
-        ok: false,
-        total: this.snapshot.policies.length,
-        errorMessage: 'No backend client configured',
-      };
+  public async decide(payload: ClaudeCodeHookPayload, connector: ConnectorSlug,
+    options: NonNullable<Parameters<PolicyEngineService['evaluateHook']>[2]>) {
+    const result = this.evaluateHook(payload, connector, options);
+    result.policyVersion = this.snapshot.meta.version ?? undefined;
+    if (this.options.managed) result.policyName = null;
+    if (!resolveConnectorCapabilities(connector, this.connectorCapabilities).canDeny) {
+      result.monitorOnly = true;
+      return result;
     }
-
-    const res = await this.backendClient.fetchActivePolicies();
-    if (!res.ok || !res.data) {
-      return {
-        ok: false,
-        total: this.snapshot.policies.length,
-        errorMessage: res.errorMessage ?? `HTTP ${res.statusCode}`,
-      };
+    const { version, workspaceId } = this.snapshot.meta;
+    if (!this.remote || result.decision !== 'REQUIRE_APPROVAL' || !version || !workspaceId) return result;
+    const current = () => this.status().sync === 'applied' && this.snapshot.meta.version === version &&
+      this.evaluateHook(payload, connector, options).decision === 'REQUIRE_APPROVAL';
+    if (await this.remote.authorize(payload, connector, result, this.deviceId, workspaceId, version, current) && current()) {
+      return { ...result, decision: 'ALLOW' as const, reasonCode: 'APPROVAL_CONSUMED' as const, reason: null };
     }
+    return result;
+  }
 
-    const validation = this.trySetPolicies(res.data.policies, {
-      version: typeof res.data.version === 'string' ? res.data.version : undefined,
-      expiresAt: typeof res.data.expiresAt === 'string' ? res.data.expiresAt : undefined,
-      workspaceId: typeof res.data.workspaceId === 'number' ? res.data.workspaceId : undefined,
-    });
+  public status() {
+    const { lastSyncedAt, version, expiresAt, total } = this.getCachedPolicies();
+    const sync = this.backendClient?.revoked ? 'failed' :
+      expiresAt && Date.parse(expiresAt) <= this.now() ? 'stale' : this.syncState;
+    return { lastSyncedAt, version, expiresAt, total, sync };
+  }
 
-    if (!validation.ok) {
-      return {
-        ok: false,
-        total: this.snapshot.policies.length,
-        errorMessage: validation.errorCode ?? 'POLICY_SCHEMA_INVALID',
-      };
+  private validateConditions(policies: ActivePolicyRecord[]): void {
+    const supported = new Set([
+      'connectors', 'integrations', 'connector', 'tools', 'toolNames', 'toolName',
+      'filePatterns', 'filePattern', 'blockedFiles', 'paths', 'commandPatterns',
+      'commandPattern', 'blockedCommands', 'pattern', 'patterns', 'regex', 'keywords',
+      'sensitiveTypes', 'sensitiveType', 'categories', 'eventTypes', 'eventType',
+    ]);
+    const text = z.string().trim().min(1).max(MAX_PATTERN_LENGTH);
+    const values = z.union([text, z.array(text).min(1).max(100)]);
+    for (const policy of policies) for (const rule of policy.rules) {
+      if (!Object.keys(rule.condition).length) throw new Error('Missing condition');
+      for (const [key, value] of Object.entries(rule.condition)) {
+        if (key === 'deviceIds') continue; // validated during compilation
+        if (!supported.has(key)) throw new Error('Unknown condition');
+        rule.condition[key] = values.parse(value);
+      }
     }
+  }
 
-    return {
-      ok: true,
-      total: this.snapshot.policies.length,
-      errorMessage: null,
-    };
+  private install(raw: unknown, restoring: boolean): void {
+    const data = DownloadSchema.parse(raw);
+    const issued = Date.parse(data.issuedAt);
+    const expires = Date.parse(data.expiresAt);
+    if (this.options.storageLocked || this.backendClient?.revoked ||
+        data.workspaceId !== this.options.workspaceId || data.deviceId !== this.deviceId ||
+        data.total !== data.policies.length || issued > this.now() + 60_000 ||
+        issued < Date.parse(this.snapshot.meta.fetchedAt ?? '1970-01-01') ||
+        expires <= issued || expires - issued > 86_400_000 ||
+        data.policies.some(p => p.status !== 'ACTIVE' || (p.workspaceId != null && p.workspaceId !== data.workspaceId))) {
+      throw new Error('Invalid policy scope or lifetime');
+    }
+    this.validateConditions(data.policies);
+    // Compile in isolation so a storage failure cannot replace the active snapshot.
+    const candidate = new PolicyEngineService({ now: this.now });
+    candidate.setPolicies(data.policies, data);
+    if (!restoring) this.options.store?.save(data);
+    this.snapshot = Object.freeze({ ...candidate.snapshot,
+      meta: Object.freeze({ ...candidate.snapshot.meta, fetchedAt: data.issuedAt }) });
+  }
+
+  public syncFromBackend(): Promise<SyncResult> {
+    return this.pending ??= this.download().finally(() => { this.pending = undefined; });
+  }
+
+  private async download(): Promise<SyncResult> {
+    try {
+      const res = await this.backendClient?.fetchActivePolicies();
+      if (!res?.ok) throw new Error('Download failed');
+      this.install(res.data, false);
+      this.syncState = 'applied';
+      return { ok: true, total: this.snapshot.policies.length, errorMessage: null };
+    } catch {
+      this.syncState = 'failed';
+      return { ok: false, total: this.snapshot.policies.length, errorMessage: 'POLICY_SYNC_FAILED' };
+    }
   }
 
   /**
@@ -512,7 +599,7 @@ export class PolicyEngineService {
   public evaluateHook(
     payload: ClaudeCodeHookPayload,
     connectorSlug: ConnectorSlug,
-    options: { approvalId?: string; isOffline?: boolean; inspectedText?: string; detectedCategories?: string[]; eventType?: string } = {},
+    options: { incomplete?: boolean; approvalId?: string; isOffline?: boolean; inspectedText?: string; detectedCategories?: string[]; eventType?: string } = {},
   ): PolicyEvaluationResult {
     if (payload.hook_event_name !== 'PreToolUse') {
       return {
@@ -529,7 +616,8 @@ export class PolicyEngineService {
 
     // Expired policy snapshot fails closed (never silently ALLOW)
     const snap = this.snapshot;
-    if (snap.meta.expiresAt && Date.parse(snap.meta.expiresAt) <= this.now()) {
+    if (options.incomplete || this.restartRequired || (this.options.managed && !snap.meta.version) || this.backendClient?.revoked ||
+        (snap.meta.expiresAt && Date.parse(snap.meta.expiresAt) <= this.now())) {
       return {
         decision: 'BLOCK',
         policyId: null,
@@ -622,13 +710,18 @@ export class PolicyEngineService {
         policyName: policy.name,
         ruleId: rule.id,
         reasonCode,
-        reason: this.resolveSafeReason(rule, reasonCode),
+        reason: SAFE_REASON_MESSAGES[reasonCode],
         categories: [category],
       };
     }
 
     // 2. REQUIRE_APPROVAL
     if (rule.effect === 'REQUIRE_APPROVAL') {
+      if (this.remote) {
+        return { decision: 'REQUIRE_APPROVAL', policyId: policy.id, policyVersionId: policy.policyVersionId ?? null,
+          policyName: null, ruleId: rule.id, reasonCode: 'APPROVAL_REQUIRED', categories: [],
+          reason: 'Approval required. Check the workspace inbox and retry the same action after approval.' };
+      }
       const actionFingerprint = computeActionFingerprint({
         deviceId: this.deviceId,
         connector: connectorSlug,
@@ -756,7 +849,7 @@ export class PolicyEngineService {
         policyName: policy.name,
         ruleId: rule.id,
         reasonCode: 'POLICY_MATCH_WARNED',
-        reason: this.resolveSafeReason(rule, 'POLICY_MATCH_WARNED'),
+        reason: SAFE_REASON_MESSAGES.POLICY_MATCH_WARNED,
         categories: [category],
       };
     }
@@ -774,20 +867,6 @@ export class PolicyEngineService {
     };
   }
 
-  private resolveSafeReason(
-    rule: ActivePolicyRule,
-    reasonCode: PolicyReasonCode,
-  ): string {
-    const configured =
-      typeof rule.actionConfig?.reason === 'string'
-        ? rule.actionConfig.reason.trim()
-        : '';
-    if (configured.length > 0 && configured.length <= 256) {
-      return configured;
-    }
-    return SAFE_REASON_MESSAGES[reasonCode];
-  }
-
   private matchCompiledRule(
     compiled: CompiledRule,
     ctx: {
@@ -801,6 +880,7 @@ export class PolicyEngineService {
       eventType?: string;
     },
   ): 'file' | 'command' | 'generic' | 'scope' | null {
+    if (compiled.deviceIds.length && !compiled.deviceIds.includes(this.deviceId)) return null;
     if (
       compiled.connectors.length > 0 &&
       !compiled.connectors.includes(ctx.connectorSlug.toLowerCase())
@@ -848,7 +928,7 @@ export class PolicyEngineService {
       compiled.fileMatchers.length === 0 &&
       compiled.commandMatchers.length === 0 &&
       compiled.genericMatchers.length === 0 &&
-      (compiled.tools.length > 0 || compiled.connectors.length > 0 ||
+      (compiled.deviceIds.length > 0 || compiled.tools.length > 0 || compiled.connectors.length > 0 ||
         (ctx.categories && compiled.sensitiveTypes.length > 0) ||
         (ctx.eventType && compiled.eventTypes.length > 0))
     ) {

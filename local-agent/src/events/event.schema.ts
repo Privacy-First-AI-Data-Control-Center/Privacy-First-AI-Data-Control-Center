@@ -27,6 +27,7 @@ export const EventCategorySchema = z.enum([
 ]);
 
 export const EventSourceSchema = z.object({
+  queueScope: z.string().length(64).optional(), // local only; removed before transport
   integration: z.string().min(1),
   connectorVersion: z.string().min(1),
   deviceId: z.string().min(1),

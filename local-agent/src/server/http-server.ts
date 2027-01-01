@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import type { ConnectorCapabilityOverrides } from '../policy/connector-capabilities.js';
+import { SnapshotStore } from '../policy/snapshot-store.js';
 import Fastify, {
   type FastifyError,
   type FastifyInstance,
@@ -14,6 +17,7 @@ import { HealthService } from '../health/health.service.js';
 import { PolicyEngineService } from '../policy/policy-engine.service.js';
 import { QueueService } from '../queue/queue.service.js';
 import {
+  type KeyProvider,
   InMemoryKeyProvider,
   OsCredentialKeyProvider,
 } from '../security/key-provider.js';
@@ -23,6 +27,8 @@ import { createWebhookAuthPreHandler } from '../security/webhook-auth.js';
 import { registerHealthRoute } from './routes/health.route.js';
 
 export interface BuildServerOptions {
+  connectorCapabilities?: ConnectorCapabilityOverrides;
+  keyProvider?: KeyProvider;
   configService?: ConfigService;
   healthService?: HealthService;
   queueService?: QueueService;
@@ -38,16 +44,17 @@ export async function buildServer(
   const config = options.configService ?? getConfigService();
   const resolvedDeviceId = resolveLocalDeviceId(config.agentDeviceId);
 
-  const dbPath = config.isTest ? ':memory:' : config.sqliteDbPath;
-  const queueService =
-    options.queueService ??
-    new QueueService({
-      dbPath,
-      keyProvider:
-        dbPath === ':memory:' || config.isTest
-          ? new InMemoryKeyProvider()
-          : new OsCredentialKeyProvider(),
-      installationId: resolvedDeviceId,
+  const managed = Boolean(config.agentCredentialToken || config.agentWorkspaceId);
+  const scope = createHash('sha256').update(JSON.stringify([
+    config.backendBaseUrl, config.agentWorkspaceId, resolvedDeviceId,
+  ])).digest('hex');
+  const memory = (config.isTest && !options.keyProvider && !options.queueService) || config.sqliteDbPath === ':memory:';
+  // Never drain an old account's backlog under a new identity.
+  const dbPath = memory ? ':memory:' : managed ? `${config.sqliteDbPath}.${scope.slice(0, 32)}` : config.sqliteDbPath;
+  const keyProvider = options.keyProvider ?? (memory ? new InMemoryKeyProvider() : new OsCredentialKeyProvider());
+  const queueService = options.queueService ?? new QueueService({
+      dbPath, keyProvider,
+      installationId: managed ? scope : resolvedDeviceId,
       maxCapacity: config.queueMaxCapacity,
     });
 
@@ -63,7 +70,7 @@ export async function buildServer(
     new EventProcessor({
       redactionService: new RedactionService(),
       eventNormalizer: new EventNormalizer({
-        deviceId: resolvedDeviceId,
+        deviceId: resolvedDeviceId, queueScope: managed ? scope : undefined,
       }),
       queueService,
     });
@@ -71,7 +78,7 @@ export async function buildServer(
   const hookHandler =
     options.hookHandler ??
     new ClaudeCodeHookHandler({
-      eventProcessor,
+      eventProcessor, managed,
     });
 
   const loggerOptions: FastifyServerOptions['logger'] =
@@ -82,7 +89,7 @@ export async function buildServer(
           ...(options.loggerStream ? { stream: options.loggerStream } : {}),
           redact: {
             paths: [
-              'req.headers.authorization',
+              'url', 'req.url', 'req.headers.authorization',
               'req.headers["x-webhook-token"]',
               'req.headers["x-agent-token"]',
               'req.body',
@@ -102,6 +109,7 @@ export async function buildServer(
 
   const server = Fastify({
     logger: loggerOptions,
+    logController: new Fastify.LogController({ disableRequestLogging: true }),
     bodyLimit: config.maxBodyBytes,
   });
 
@@ -130,15 +138,42 @@ export async function buildServer(
     agentAuthService,
     workspaceId: config.agentWorkspaceId,
     timeoutMs: config.backendTimeoutMs,
+    queueScope: scope,
+    onRevoked: () => {
+      try { store?.invalidate(); } catch { server.log.error('Cannot invalidate policy cache'); }
+    },
   });
 
+  let store: SnapshotStore | undefined;
+  if (managed && !memory) {
+    try {
+      const id = queueService.getActiveKeyId();
+      // The desktop can supply an already-unlocked queue backed by its private
+      // OS adapter. In that case use the OS-held 256-bit device credential as
+      // HKDF input; never generate a replacement queue key or touch another vault.
+      const token = config.agentCredentialToken;
+      const key = options.queueService && !options.keyProvider
+        ? id && queueService.getLockState().state === 'UNLOCKED' && token && /^pfai_dev_[a-f0-9]{64}$/i.test(token)
+          ? { keyId: id, masterSecret: Buffer.from(token.slice('pfai_dev_'.length), 'hex') } : null
+        : id && keyProvider.loadKeyById(id);
+      if (key) store = new SnapshotStore(`${dbPath}.policy`, scope, key);
+    } catch {
+      server.log.error('Policy credential store unavailable');
+    }
+  }
   const policyEngine =
     options.policyEngine ??
     new PolicyEngineService({
-      backendClient,
+      backendClient, managed, store, deviceId: resolvedDeviceId, workspaceId: config.agentWorkspaceId,
+      connectorCapabilities: options.connectorCapabilities,
+      storageLocked: managed && !memory && !store,
     });
 
-  let isFlushing = false;
+  let flushing: ReturnType<BackendClient['flushPendingQueueBatch']> | undefined;
+  function flush(limit: number) {
+    return flushing ??= backendClient.flushPendingQueueBatch(queueService, limit)
+      .finally(() => { flushing = undefined; });
+  }
   let flushTimer: NodeJS.Timeout | null = null;
   let policySyncTimer: NodeJS.Timeout | null = null;
 
@@ -156,29 +191,27 @@ export async function buildServer(
           'Could not sync active policies from NestJS backend (using cached policies)',
         );
       }
-    } catch (err) {
-      server.log.warn({ err }, 'Policy sync failed');
+    } catch {
+      server.log.warn('Policy sync failed');
     }
   };
 
   const triggerBackgroundFlush = async (): Promise<void> => {
-    if (isFlushing) return;
+    // Do not exhaust per-event retry budgets during a prolonged policy outage.
+    if (flushing || !managed || policyEngine.status().sync !== 'applied') return;
     const stats = queueService.getStats();
     if (stats.pendingCount === 0) return;
 
-    isFlushing = true;
     try {
-      const outcome = await backendClient.flushPendingQueueBatch(queueService, 20);
+      const outcome = await flush(20);
       if (outcome.deliveredCount > 0) {
         server.log.info(
           { delivered: outcome.deliveredCount, remaining: queueService.getStats().pendingCount },
           'Flushed queued events to NestJS backend (Supabase)',
         );
       }
-    } catch (err) {
-      server.log.warn({ err }, 'Background queue flush failed');
-    } finally {
-      isFlushing = false;
+    } catch {
+      server.log.warn('Background queue flush failed');
     }
   };
 
@@ -202,6 +235,7 @@ export async function buildServer(
     if (flushTimer) {
       clearInterval(flushTimer);
     }
+    await flushing?.catch(() => undefined);
     queueService.close();
   });
 
@@ -270,16 +304,16 @@ export async function buildServer(
       'Local agent is UNENROLLED — events are queued locally on disk until AGENT_CREDENTIAL_TOKEN is configured or POST /enroll (with x-webhook-token) completes',
     );
   }
-  server.get('/policies', { preHandler: requireToken }, async () => policyEngine.getCachedPolicies());
+  server.get('/policies', { preHandler: requireToken }, async () => policyEngine.status());
   server.post('/policies/sync', { preHandler: requireToken }, async () => {
     const result = await policyEngine.syncFromBackend();
     return {
       ...result,
-      ...policyEngine.getCachedPolicies(),
+      ...policyEngine.status(),
     };
   });
   server.post('/sync', { preHandler: requireToken }, async () => {
-    const flushResult = await backendClient.flushPendingQueueBatch(queueService, 50);
+    const flushResult = await flush(50);
     return {
       ...flushResult,
       enrollmentState: agentAuthService.getEnrollmentState(),
@@ -288,6 +322,7 @@ export async function buildServer(
   });
 
   server.post('/enroll', { preHandler: requireToken }, async (request, reply) => {
+    if (managed || agentAuthService.isAuthenticated()) return reply.code(409).send({ error: 'RESTART_REQUIRED' });
     const body = (request.body ?? {}) as {
       enrollmentToken?: string;
       deviceName?: string;
@@ -317,13 +352,13 @@ export async function buildServer(
         },
       );
     }
-    void triggerPolicySync();
-    void triggerBackgroundFlush();
+    // The old queue and policy are not transferable to the issued identity.
+    policyEngine.requireRestart();
     return reply.code(200).send({
       status: 'enrolled',
       enrollmentState: agentAuthService.getEnrollmentState(),
       deviceId: agentAuthService.getDeviceId(),
-      note: 'Save the issued agentCredential to AGENT_CREDENTIAL_TOKEN in local-agent/.env for persistence across restarts.',
+      note: 'Restart with the issued device, workspace and credential from secure storage. Previous events will not transfer.',
       backendResponse: result.data,
     });
   });

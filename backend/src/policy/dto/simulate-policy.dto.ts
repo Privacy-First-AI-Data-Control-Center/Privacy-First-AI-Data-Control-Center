@@ -3,6 +3,9 @@ import { IsArray, IsOptional, IsString } from 'class-validator';
 export class SimulatePolicyDto {
   @IsOptional()
   @IsString()
+  deviceId?: string;
+  @IsOptional()
+  @IsString()
   connector?: string;
 
   @IsOptional()

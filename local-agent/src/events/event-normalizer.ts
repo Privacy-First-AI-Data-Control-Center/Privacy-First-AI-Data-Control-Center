@@ -10,6 +10,7 @@ import {
 
 export interface NormalizerOptions {
   deviceId?: string;
+  queueScope?: string;
 }
 
 /**
@@ -22,6 +23,8 @@ export function computeDedupeKey(event: MappedClaudeCodeEvent, deviceId: string)
     event.connectorSlug,
     event.hookEventName,
     event.eventType,
+    event.metadata.policyDecision,
+    event.metadata.policyVersion,
     event.sessionId ?? 'no-session',
     // If Claude Code provides a unique tool_use_id, use it with hookEventName for exact deduplication;
     // otherwise fall back to eventId so distinct invocations without tool_use_id remain unique.
@@ -36,7 +39,7 @@ export function computeDedupeKey(event: MappedClaudeCodeEvent, deviceId: string)
 export class EventNormalizer {
   private readonly deviceId: string;
 
-  constructor(options: NormalizerOptions = {}) {
+  constructor(private readonly options: NormalizerOptions = {}) {
     this.deviceId = options.deviceId ?? 'local-unregistered-device';
   }
 
@@ -56,7 +59,8 @@ export class EventNormalizer {
       ...redactionSummary.metadata,
       hookEventName: mappedEvent.hookEventName,
       toolName: mappedEvent.toolName,
-      toolUseId: mappedEvent.toolUseId,
+      toolUseId: null,
+      permissionMode: null,
       redactionCount: redactionSummary.redactedCount,
     });
 
@@ -65,6 +69,7 @@ export class EventNormalizer {
       dedupeKey,
       schemaVersion: EVENT_SCHEMA_VERSION,
       source: {
+        queueScope: this.options.queueScope,
         integration: mappedEvent.connectorSlug,
         connectorVersion: mappedEvent.connectorVersion,
         deviceId: this.deviceId,
@@ -76,7 +81,7 @@ export class EventNormalizer {
       confidence: mappedEvent.confidence,
       severity: mappedEvent.severity,
       summary: redactionSummary.summary,
-      correlationId: mappedEvent.sessionId,
+      correlationId: this.options.queueScope ? null : mappedEvent.sessionId,
       metadata: safeMetadata,
       redaction: {
         applied: redactionSummary.applied,

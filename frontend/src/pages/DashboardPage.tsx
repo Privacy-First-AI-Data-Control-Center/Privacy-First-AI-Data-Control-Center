@@ -1,3 +1,4 @@
+import {useRefresh} from '../lib/live';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -201,6 +202,7 @@ export function DashboardPage() {
       cancelled = true;
     };
   }, [activeWorkspaceId, loadDashboard]);
+  useRefresh(()=>{if(activeWorkspaceId&&!loading&&!refreshing)void loadDashboard(activeWorkspaceId,true)},30000);
 
   const dailySeries = useMemo(() => {
     const perDay = data.activity?.last7Days?.perDay ?? {};

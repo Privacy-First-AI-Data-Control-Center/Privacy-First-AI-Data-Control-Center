@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+usage() { echo 'Usage: sh deploy/stack {up|down|ps|build|config} [public.dns.name]' >&2; exit 2; }
+[ $# -ge 1 ] && [ $# -le 2 ] || usage
+action=$1
+export LC_ALL=C
+if [ $# = 2 ]; then
+    case "$2" in ''|*[!a-z0-9.-]*) usage;; esac
+    [ ${#2} -le 253 ] && printf '%s\n' "$2" | grep -Eq '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$' || usage
+    mode=public
+    export STACK_ORIGIN="https://$2"
+else
+    mode=dev
+    export STACK_ORIGIN=http://127.0.0.1:8080
+fi
+set -- docker compose --env-file /dev/null -p "privacy-$mode" -f compose.yaml -f "$mode.yaml"
+# Legacy builders ignore Dockerfile-specific allowlists. Never send an unfiltered context.
+case "$action" in
+    up|build)
+        docker buildx version >/dev/null || { echo 'Docker Buildx is required.' >&2; exit 1; }
+        export DOCKER_BUILDKIT=1;;
+esac
+case "$action" in
+    up) exec "$@" up --build -d --wait --wait-timeout 240;;
+    config) exec "$@" config --format json;;
+    down|ps|build) exec "$@" "$action";;
+    *) usage;;
+esac

@@ -113,6 +113,10 @@ export class EventProcessor {
     };
   }
 
+  public inspectRules(input: Record<string, unknown>) {
+    return this.redactionService.redactObject(input).matchedRules;
+  }
+
   public getPrivacyPipeline(): PrivacyPipeline {
     return this.privacyPipeline;
   }

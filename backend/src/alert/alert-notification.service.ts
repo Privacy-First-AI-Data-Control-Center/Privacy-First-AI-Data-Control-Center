@@ -45,7 +45,7 @@ export class AlertNotificationService {
          }
 
          const owner = workspace.ownerUser;
-         await this.send(owner.email, `[${alert.severity}] New alert: ${alert.title}`, this.template(owner.displayName, 'A new high-priority alert has been raised in your workspace.', alert));
+         await this.send(owner.email);
 
 
     }
@@ -58,11 +58,7 @@ export class AlertNotificationService {
         const user = await this.userRepo.findOne({ where: { id: alert.assignedUserId } });
         if(!user) return;
 
-        await this.send(
-            user.email,
-            `Alert assigned to you: ${alert.title}`,
-            this.template(user.displayName, 'An alert has been assigned to you.', alert)
-        );
+        await this.send(user.email);
     }
 
    
@@ -73,39 +69,14 @@ export class AlertNotificationService {
         const user = await this.userRepo.findOne({ where: { id: alert.assignedUserId } });
         if(!user) return;
 
-        await this.send(
-            user.email,
-            `Alert ${alert.status.toLowerCase()}: ${alert.title}`,
-            this.template(user.displayName, `An alert assigned to you is now <b>${alert.status}</b>.`, alert)
-        );
+        await this.send(user.email);
     }
 
    
-    private async send(to: string, subject: string, body: string): Promise<void>
-    {
-        try{
-           
-            await this.emailService.sendMail(to, subject.replace(/[\r\n]+/g, ' '), body);
-        }
-        catch(err){
-            this.logger.error(`Failed to send alert email to ${to}: ${(err as Error).message}`);
-        }
+    private async send(to: string): Promise<void> {
+      if(!to || /[\r\n]/.test(to))return;
+      try {
+        await this.emailService.sendMail(to,'Workspace alert update','Sign in to Privacy First to review your alerts.');
+      } catch { this.logger.error('Alert delivery failed'); }
     }
-
-   private template(name: string, message: string, alert: Alerts): string
-   {
-        return `Hi ${name},
-
-        ${message}
-
-        Title: ${alert.title}
-        Type: ${alert.alertType}
-        Severity: ${alert.severity}
-        Status: ${alert.status}
-        Created: ${new Date(alert.createdAt).toLocaleString()}
-
-        Workspace ID: ${alert.workspaceId} | Alert ID: ${alert.id}
-
-        - Privacy-First AI Data Control Center`;
-   }
 }

@@ -28,7 +28,7 @@ export function ProtectedRoute({
   }
 
   if (!isAuthenticated) {
-    return <Navigate to="/login" replace state={{ from: location }} />;
+    return <Navigate to="/login" replace state={{ from: { pathname: location.pathname } }} />;
   }
 
   if (

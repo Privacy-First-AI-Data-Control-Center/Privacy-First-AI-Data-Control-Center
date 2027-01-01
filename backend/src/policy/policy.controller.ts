@@ -1,4 +1,6 @@
+import {ControlAuditInterceptor} from '../common/interceptors/control-audit.interceptor.js';
 import {
+  UseInterceptors,
   Body,
   Controller,
   Delete,
@@ -33,6 +35,7 @@ import { UpdatePolicyRuleDto } from './dto/update-policy-rule.dto.js';
 
 @ApiTags('Policies')
 @Controller('workspaces/:workspaceId/policy')
+@UseInterceptors(ControlAuditInterceptor)
 @UseGuards(JwtGuard, WorkspaceRoleGuard)
 export class PolicyController {
   constructor(private readonly policyService: PolicyService) {}

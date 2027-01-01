@@ -1,4 +1,7 @@
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { ApprovalsPage } from './pages/ApprovalsPage';
+import { PairPage } from './pages/PairPage';
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { AppShell } from './components/AppShell';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { AuthProvider } from './context/AuthContext';
@@ -16,9 +19,19 @@ import { SettingsPage } from './pages/SettingsPage';
 import { SimulatorPage } from './pages/SimulatorPage';
 
 export function AppRoutes() {
+  const { pathname, hash } = useLocation();
+  const navigate = useNavigate();
+  const [reference, setReference] = useState('');
+  useEffect(() => {
+    if (pathname === '/pair' && hash) {
+      setReference(/^#[a-f0-9]{64}$/i.test(hash) ? hash.slice(1) : '');
+      navigate('/pair', { replace: true });
+    } else if (!['/pair', '/login', '/register'].includes(pathname)) setReference('');
+  }, [pathname, hash, navigate]);
+  if (pathname === '/pair' && hash) return null;
   return (
     <Routes>
-      <Route path="/login" element={<LoginPage />} />
+      <Route path="/login" element={<LoginPage pairing={Boolean(reference)} />} />
       <Route path="/register" element={<RegisterPage />} />
 
       <Route
@@ -28,12 +41,14 @@ export function AppRoutes() {
           </ProtectedRoute>
         }
       >
+        <Route path="pair" element={<PairPage key={reference} reference={reference} />} />
         <Route index element={<DashboardPage />} />
         <Route path="devices" element={<DevicesPage />} />
         <Route path="integrations" element={<IntegrationsPage />} />
         <Route path="policies" element={<PoliciesPage />} />
         <Route path="simulator" element={<SimulatorPage />} />
         <Route path="events" element={<EventsPage />} />
+        <Route path="approvals" element={<ApprovalsPage />} />
         <Route path="alerts" element={<AlertsPage />} />
         <Route
           path="audit-logs"

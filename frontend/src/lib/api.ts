@@ -111,38 +111,23 @@ export function getApiErrorMessage(err: unknown, fallback = 'An unexpected error
   return fallback;
 }
 
+// Browser credentials are session-in-memory only, including on shared phones.
+let access: string | null = null;
+let refresh: string | null = null;
 export const tokenStorage = {
-  getAccessToken(): string | null {
-    try {
-      return window.sessionStorage.getItem(ACCESS_TOKEN_KEY);
-    } catch {
-      return null;
-    }
+  getAccessToken: () => access,
+  getRefreshToken: () => refresh,
+  setTokens(accessToken: string, refreshToken?: string | null) {
+    access = accessToken;
+    refresh = refreshToken ?? null;
   },
-  getRefreshToken(): string | null {
+  clear() {
+    access = refresh = null;
+    inFlightRefresh = null;
     try {
-      return window.sessionStorage.getItem(REFRESH_TOKEN_KEY);
-    } catch {
-      return null;
-    }
-  },
-  setTokens(accessToken: string, refreshToken?: string | null): void {
-    try {
-      window.sessionStorage.setItem(ACCESS_TOKEN_KEY, accessToken);
-      if (refreshToken) {
-        window.sessionStorage.setItem(REFRESH_TOKEN_KEY, refreshToken);
-      }
-    } catch {
-      // Ignore storage quota / private mode failures cleanly
-    }
-  },
-  clear(): void {
-    try {
-      window.sessionStorage.removeItem(ACCESS_TOKEN_KEY);
-      window.sessionStorage.removeItem(REFRESH_TOKEN_KEY);
-    } catch {
-      // Ignore storage errors cleanly
-    }
+      sessionStorage.removeItem(ACCESS_TOKEN_KEY);
+      sessionStorage.removeItem(REFRESH_TOKEN_KEY);
+    } catch { /* private browsing */ }
   },
 };
 
@@ -268,7 +253,7 @@ async function refreshSessionTokens(): Promise<boolean> {
       }
 
       const data = await parseSuccessResponse<Partial<LoginResponse>>(response);
-      if (!data?.accessToken) {
+      if (refreshToken !== refresh || !data?.accessToken) {
         return false;
       }
 
@@ -325,9 +310,11 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   try {
     response = await fetch(url, {
       method,
+      cache: 'no-store',
+      redirect: 'error',
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal,
+      signal: signal ?? AbortSignal.timeout(15000),
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
@@ -341,11 +328,12 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   }
 
   if (response.status === 401 && auth && !_retried) {
+    if (headers.Authorization !== `Bearer ${access}` && headers.Authorization) throw await parseErrorResponse(response);
     const refreshed = await refreshSessionTokens();
     if (refreshed) {
       return request<T>(path, { ...options, _retried: true });
     }
-    notifyUnauthorized();
+    if (headers.Authorization === `Bearer ${access}` || !access) notifyUnauthorized();
     throw await parseErrorResponse(response);
   }
 

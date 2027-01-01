@@ -1,5 +1,6 @@
+import {PhoneSession} from './PhoneSession';
 import { useEffect, useMemo, useState } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   Activity,
   Bell,
@@ -52,6 +53,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: 'Overview', to: '/', icon: LayoutDashboard, end: true },
       { label: 'Events & Telemetry', to: '/events', icon: Activity },
+      { label: 'Approvals', to: '/approvals', icon: ShieldCheck, permission:'devices:manage' },
       { label: 'Alerts & Triage', to: '/alerts', icon: Bell },
     ],
   },
@@ -87,6 +89,8 @@ const ROUTE_TITLES: Record<string, { title: string; subtitle: string }> = {
     title: 'Events & Telemetry',
     subtitle: 'Metadata-only AI tool activity stream with strict zero-secret retention.',
   },
+  '/approvals': { title:'Approvals',subtitle:'Review time-limited action requests.' },
+  '/pair': { title:'Confirm pairing',subtitle:'Check the phrase and workspace before connecting.' },
   '/alerts': {
     title: 'Alerts & Triage',
     subtitle: 'Investigate policy violations, risk escalations, and incident timelines.',
@@ -129,7 +133,7 @@ export function AppShell() {
     refreshWorkspaces,
   } = useWorkspace();
   const location = useLocation();
-  const navigate = useNavigate();
+
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -187,7 +191,7 @@ export function AppShell() {
     setSigningOut(true);
     try {
       await logout();
-      navigate('/login', { replace: true });
+      // ProtectedRoute redirects immediately once local sign-in is cleared.
     } finally {
       setSigningOut(false);
     }
@@ -464,7 +468,7 @@ export function AppShell() {
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition-colors hover:border-slate-300 hover:bg-slate-50"
             >
               <Plus className="h-3.5 w-3.5 text-indigo-600" />
-              <span className="hidden sm:inline">New Workspace</span>
+              <span className="sr-only sm:not-sr-only">New Workspace</span>
             </button>
           </div>
         </header>
@@ -509,7 +513,7 @@ export function AppShell() {
                 </div>
               </div>
             ) : (
-              <Outlet />
+              <><PhoneSession/><Outlet key={activeWorkspace?.id} /></>
             )}
           </div>
         </main>

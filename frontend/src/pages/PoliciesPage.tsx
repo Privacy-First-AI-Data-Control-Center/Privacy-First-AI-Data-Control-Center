@@ -1,3 +1,4 @@
+import { Presence } from '../components/Presence';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   CheckCircle2,
@@ -41,6 +42,9 @@ import type {
   RuleType,
 } from '../types/api';
 
+import { RuleScope, type Scope } from '../components/RuleScope';
+import type { Device } from '../types/api';
+
 type StatusFilter = 'ALL' | PolicyStatus;
 
 const STATUS_TABS: readonly { value: StatusFilter; label: string }[] = [
@@ -71,7 +75,9 @@ interface RuleDraft {
   filePatterns: string;
   commandPatterns: string;
   sensitiveTypes: string;
-  integrations: string;
+  scope: Scope;
+  original?: PolicyRule;
+  tools: string;
   eventTypes: string;
   position: number;
   enabled: boolean;
@@ -85,13 +91,24 @@ function createEmptyRuleDraft(position: number): RuleDraft {
     filePatterns: '',
     commandPatterns: '',
     sensitiveTypes: '',
-    integrations: '',
+    scope: {deviceIds:[], connectors:[]},
+    tools: '',
     eventTypes: '',
     position,
     enabled: true,
   };
 }
 
+function strings(value:unknown):string[]{
+ return Array.isArray(value)?value.map(String):value==null?[]:[String(value)];
+}
+function editDraft(rule:PolicyRule,index:number):RuleDraft {
+ const c=rule.condition;
+ return {...createEmptyRuleDraft(index),original:rule,ruleType:rule.ruleType,effect:rule.effect,position:rule.position,enabled:rule.enabled,
+ filePatterns:strings(c.filePatterns).join(', '), commandPatterns:strings(c.commandPatterns).join(', '),
+ sensitiveTypes:strings(c.sensitiveTypes).join(', '),eventTypes:strings(c.eventTypes).join(', '),tools:[...strings(c.tools),...strings(c.toolNames)].join(', '),
+ scope:{deviceIds:strings(c.deviceIds),connectors:Array.from(new Set([...strings(c.connectors),...strings(c.integrations),...strings(c.connector)]))}};
+}
 function parseCsvList(raw: string): string[] {
   return raw
     .split(',')
@@ -144,6 +161,8 @@ export function PoliciesPage() {
   const [feedback, setFeedback] = useState<string | null>(null);
 
   // Create Policy modal state
+  const [editing,setEditing]=useState<number|null>(null);
+  const [devices,setDevices]=useState<Device[]|null>([]);
   const [createOpen, setCreateOpen] = useState(false);
   const [createName, setCreateName] = useState('');
   const [createDescription, setCreateDescription] = useState('');
@@ -324,7 +343,27 @@ export function PoliciesPage() {
     }
   };
 
+  useEffect(()=>{
+    if(!createOpen || !activeWorkspaceId)return;
+    let active=true;
+    apiClient.devices.list(activeWorkspaceId).then(rows=>{if(active)setDevices(rows)}).catch(()=>{if(active)setDevices(null)});
+    return ()=>{active=false};
+  },[createOpen,activeWorkspaceId]);
+  const editPolicy=()=>{
+    if(!detailPolicy)return;
+    const rules=getVersionRules(detailPolicy.currentVersion);
+    setEditing(detailPolicy.id);
+    setCreateName(detailPolicy.name);
+    setCreateDescription(detailPolicy.description??'');
+    setCreateStatus(detailPolicy.status);
+    setCreatePriority(detailPolicy.priority);
+    setRuleDrafts(rules.map(editDraft));
+    setCreateError(null);
+    setSelectedPolicyId(null);
+    setCreateOpen(true);
+  };
   const resetCreateForm = () => {
+    setEditing(null);
     setCreateName('');
     setCreateDescription('');
     setCreatePriority(10);
@@ -373,20 +412,19 @@ export function PoliciesPage() {
     const rules: CreatePolicyRuleRequest[] = [];
     for (let idx = 0; idx < ruleDrafts.length; idx += 1) {
       const draft = ruleDrafts[idx];
-      const condition: Record<string, unknown> = {};
-
-      const filePatterns = parseCsvList(draft.filePatterns);
-      const commandPatterns = parseCsvList(draft.commandPatterns);
-      const sensitiveTypes = parseCsvList(draft.sensitiveTypes);
-      const integrations = parseCsvList(draft.integrations);
-      const eventTypes = parseCsvList(draft.eventTypes);
-
-      if (filePatterns.length > 0) condition.filePatterns = filePatterns;
-      if (commandPatterns.length > 0) condition.commandPatterns = commandPatterns;
-      if (sensitiveTypes.length > 0) condition.sensitiveTypes = sensitiveTypes;
-      if (integrations.length > 0) condition.integrations = integrations;
-      if (eventTypes.length > 0) condition.eventTypes = eventTypes;
-
+      const condition: Record<string,unknown>={...draft.original?.condition};
+      delete condition.integrations;
+      delete condition.connector;
+      delete condition.connectors;
+      delete condition.deviceIds;
+      for(const field of ['filePatterns','commandPatterns','sensitiveTypes','eventTypes','tools'] as const){
+        const prior=field==='tools'?[...strings(condition.tools),...strings(condition.toolNames)]:strings(condition[field]);
+        if(draft[field]===prior.join(', '))continue;
+        const items=parseCsvList(draft[field]);
+        if(field==='tools'){delete condition.tools;delete condition.toolNames;if(items.length)condition.toolNames=items;}
+        else if(items.length)condition[field]=items;else delete condition[field];
+      }
+      if(draft.scope.connectors.length)condition.connectors=draft.scope.connectors;
       if (Object.keys(condition).length === 0) {
         setCreateError(
           `Rule #${idx + 1} must specify at least one condition field (file patterns, command patterns, sensitive types, integrations, or event types).`,
@@ -394,7 +432,9 @@ export function PoliciesPage() {
         return;
       }
 
+      if(draft.scope.deviceIds.length)condition.deviceIds=draft.scope.deviceIds;
       rules.push({
+        actionConfig:draft.original?.actionConfig??undefined,
         ruleType: draft.ruleType,
         effect: draft.effect,
         condition,
@@ -407,7 +447,7 @@ export function PoliciesPage() {
 
     const payload: CreatePolicyRequest = {
       name: trimmedName,
-      description: createDescription.trim() || undefined,
+      description: createDescription.trim() || (editing ? '' : undefined),
       priority: Number.isFinite(createPriority) ? Math.floor(createPriority) : 0,
       status: createStatus,
       rules,
@@ -416,9 +456,14 @@ export function PoliciesPage() {
     setCreating(true);
     setCreateError(null);
     try {
-      const created = await apiClient.policies.create(activeWorkspaceId, payload);
+      if(editing){
+        const saved=await apiClient.policies.update(activeWorkspaceId,editing,payload);
+        setFeedback(`Saved version v${saved.versionNumber}. Check Devices for acknowledgment.`);
+      }else{
+        const created=await apiClient.policies.create(activeWorkspaceId,payload);
+        setFeedback(`Created policy "${created.name}". Check Devices for acknowledgment.`);
+      }
       setCreateOpen(false);
-      setFeedback(`Created policy "${created.name}" (v${created.currentVersion?.versionNumber ?? 1}).`);
       await loadPolicies();
     } catch (err) {
       setCreateError(getApiErrorMessage(err, 'Failed to create policy'));
@@ -700,7 +745,7 @@ export function PoliciesPage() {
                                   <Power className="h-3.5 w-3.5 text-indigo-600" />
                                   {policy.status === 'ACTIVE'
                                     ? 'Disable'
-                                    : 'Enable'}
+                                    : 'Publish'}
                                 </button>
                               )}
                             </RoleGate>
@@ -716,6 +761,7 @@ export function PoliciesPage() {
         </CardContent>
       </Card>
 
+      <Presence compact/>
       {/* Policy Detail & Version History Modal */}
       <Modal
         open={selectedPolicyId !== null}
@@ -738,6 +784,7 @@ export function PoliciesPage() {
             <div className="flex flex-wrap items-center gap-2">
               {detailPolicy && (
                 <RoleGate permission="policies:manage">
+                  {detailPolicy.status !== 'ARCHIVED' && <button className="rounded-lg bg-indigo-600 px-3 py-2 text-xs text-white" disabled={mutatingPolicy} onClick={editPolicy}>Edit policy</button>}
                   {detailPolicy.status !== 'ARCHIVED' && (
                     <button
                       type="button"
@@ -746,7 +793,7 @@ export function PoliciesPage() {
                       className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50"
                     >
                       <Power className="h-3.5 w-3.5 text-indigo-600" />
-                      {detailPolicy.status === 'ACTIVE' ? 'Disable Policy' : 'Enable Policy'}
+                      {detailPolicy.status === 'ACTIVE' ? 'Disable Policy' : 'Publish policy'}
                     </button>
                   )}
 
@@ -823,7 +870,7 @@ export function PoliciesPage() {
                   </Badge>
                   {detailPolicy.currentVersion && (
                     <Badge variant="indigo" size="md" className="font-mono">
-                      Active v{detailPolicy.currentVersion.versionNumber}
+                      Latest v{detailPolicy.currentVersion.versionNumber}
                     </Badge>
                   )}
                 </div>
@@ -984,7 +1031,7 @@ export function PoliciesPage() {
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         size="xl"
-        title="Create Versioned Privacy Policy"
+        title={editing?'Edit policy · new version':'Create Versioned Privacy Policy'}
         subtitle="Define guardrail metadata and structured match rules compiled for local enforcement."
         footer={
           <>
@@ -1002,7 +1049,7 @@ export function PoliciesPage() {
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-500 disabled:opacity-50"
             >
               <Plus className="h-3.5 w-3.5" />
-              {creating ? 'Creating Policy…' : 'Create Policy'}
+              {creating ? 'Saving…' : editing ? 'Save version' : 'Create Policy'}
             </button>
           </>
         }
@@ -1093,6 +1140,7 @@ export function PoliciesPage() {
             </div>
           </div>
 
+          <p className="text-sm">ACTIVE publishes immediately. DISABLED stops this policy, including its previous version. Priority: BLOCK › REQUIRE_APPROVAL › REDACT › WARN › ALLOW. Monitoring alone cannot prevent actions. Use synthetic patterns only, never real secrets or commands.</p>
           {/* Dynamic Rule Builder */}
           <div className="space-y-3 border-t border-slate-200 pt-4">
             <div className="flex items-center justify-between">
@@ -1284,29 +1332,12 @@ export function PoliciesPage() {
                       />
                     </div>
 
-                    <div>
-                      <label
-                        htmlFor={`rule-integrations-${draft.id}`}
-                        className="block text-[11px] font-semibold text-slate-600"
-                      >
-                        Integrations / Connectors
+                    <div className="sm:col-span-2">
+                      <RuleScope devices={devices} scope={draft.scope} onChange={scope=>updateRuleDraft(draft.id,'scope',scope)} />
+                      <label className="text-sm">Action names (where observed)
+                        <input className="block w-full rounded border p-2" value={draft.tools} onChange={e=>updateRuleDraft(draft.id,'tools',e.target.value)} placeholder="Read, Edit, Bash" />
                       </label>
-                      <input
-                        id={`rule-integrations-${draft.id}`}
-                        type="text"
-                        value={draft.integrations}
-                        onChange={(e) =>
-                          updateRuleDraft(
-                            draft.id,
-                            'integrations',
-                            e.target.value,
-                          )
-                        }
-                        placeholder="claude-code, cursor, codex"
-                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
-                      />
                     </div>
-
                     <div>
                       <label
                         htmlFor={`rule-files-${draft.id}`}

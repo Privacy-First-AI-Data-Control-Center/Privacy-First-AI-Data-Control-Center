@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import 'tailwindcss';
 
 @layer base {
   :root {
@@ -30,14 +30,7 @@
   code,
   pre,
   .font-mono {
-    font-family:
-      'JetBrains Mono',
-      ui-monospace,
-      SFMono-Regular,
-      Menlo,
-      Monaco,
-      Consolas,
-      monospace;
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
 }
 
@@ -58,4 +51,165 @@
 
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(100, 116, 139, 0.55);
+}
+
+.phone-card {
+  overflow-wrap: anywhere;
+  background: white;
+  border: 1px solid #dbe3ef;
+  border-radius: 1rem;
+  padding: clamp(1rem, 3vw, 1.5rem);
+  color: #334155;
+  font-size: 0.925rem;
+}
+.phone-card > * + * {
+  margin-top: 0.8rem;
+}
+.phone-card h2 {
+  font-size: 1.075rem;
+  font-weight: 650;
+  color: #0f172a;
+}
+.phone-card button,
+.phone-card a,
+.phone-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  border-radius: 0.65rem;
+  padding: 0.5rem 0.8rem;
+  font-weight: 600;
+  color: #4338ca;
+  background: #eef2ff;
+}
+.phone-card button:first-of-type,
+.phone-nav [aria-current] {
+  color: white;
+  background: #4338ca;
+}
+.phone-card button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.phone-card select {
+  display: block;
+  width: 100%;
+  padding: 0.6rem;
+  border: 1px solid #94a3b8;
+  border-radius: 0.5rem;
+}
+.phone-card input[type='checkbox'] {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+}
+@media (max-width: 1023px) {
+  .phone-nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    font-size: 0.82rem;
+    overflow-wrap: anywhere;
+  }
+  .phone-nav span {
+    width: 100%;
+    font-weight: 600;
+    color: #475569;
+  }
+  .phone-nav a {
+    padding-inline: 0.7rem;
+  }
+}
+@media (max-width: 639px) {
+  button,
+  nav a,
+  select,
+  input:not([type='checkbox'], [type='radio']) {
+    min-height: 44px;
+  }
+  input:not([type='checkbox'], [type='radio']),
+  select,
+  textarea {
+    font-size: 16px;
+    max-width: 100%;
+    min-width: 0;
+  }
+  button {
+    min-width: 44px;
+    justify-content: center;
+  }
+  main {
+    padding: 1rem 0.8rem calc(2rem + env(safe-area-inset-bottom));
+    overflow-wrap: anywhere;
+  }
+  main :is(.text-xs, .text-\[11px\]) {
+    font-size: 0.855rem;
+    line-height: 1.45;
+  }
+  main [role='tablist'] {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+  }
+  main .grid > *,
+  main .flex > * {
+    min-width: 0;
+  }
+  main .overflow-x-auto {
+    overscroll-behavior-inline: contain;
+    max-width: 100%;
+  }
+  main table {
+    font-size: 0.88rem;
+  }
+  main table td {
+    padding: 0.65rem;
+  }
+  [role='dialog'] {
+    max-height: 96dvh;
+    overflow-wrap: anywhere;
+  }
+  [role='dialog'] .px-6 {
+    padding-inline: 1rem;
+  }
+  [role='dialog'] .border-t.flex {
+    flex-wrap: wrap;
+    max-height: 35dvh;
+    overflow: auto;
+  }
+  main table:has(button) tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: center;
+    padding: 0.5rem;
+    border-bottom: 1px solid #e2e8f0;
+  }
+  main table:has(button),
+  main table:has(button) tbody {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+  main table:has(button) thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  main table:has(button) tbody td {
+    display: block;
+    white-space: normal;
+    text-align: left;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  main table:has(button) tbody td:has(button),
+  main table:has(button) tbody td:first-child {
+    grid-column: 1/-1;
+  }
+  main table:has(button) .inline-flex {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
 }

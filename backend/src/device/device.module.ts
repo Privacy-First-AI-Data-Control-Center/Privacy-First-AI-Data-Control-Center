@@ -1,3 +1,4 @@
+import { ControlController } from '../agent/control.controller.js';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { DeviceService } from './device.service.js';
@@ -15,7 +16,7 @@ import { WorkspaceRoleGuard } from '../alert/guard/workspace-role.guard.js';
     AgentModule,
     WorkspaceModule,
   ],
-  controllers: [DeviceController],
+  controllers: [DeviceController, ControlController],
   providers: [DeviceService, WorkspaceRoleGuard],
 })
 export class DeviceModule {}

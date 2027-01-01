@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+case "$1" in
+ remove|upgrade|deconfigure)
+  for exe in /proc/[0-9]*/exe; do
+   case "$(readlink "$exe" || :)" in
+    /opt/privacy-first-agent/*)
+     echo 'Before removal, disconnect in each user session. Quit Privacy First Agent before removal or upgrade.' >&2
+     exit 1;;
+   esac
+  done;;
+esac

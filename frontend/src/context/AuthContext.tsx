@@ -114,15 +114,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(async (): Promise<void> => {
-    try {
-      if (tokenStorage.getAccessToken()) {
-        await apiClient.auth.logout();
-      }
-    } catch {
-      // Best-effort server logout; always clear client session
-    } finally {
-      clearLocalSession();
-    }
+    // Start authenticated sign-out, but never wait on the network to lock the UI.
+    const remote = tokenStorage.getAccessToken() ? apiClient.auth.logout() : null;
+    clearLocalSession();
+    await remote?.catch(() => undefined);
   }, [clearLocalSession]);
 
   const value = useMemo<AuthContextValue>(

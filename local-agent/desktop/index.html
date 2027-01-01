@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; base-uri 'none'; form-action 'none'"
+    />
+    <title>Privacy First Agent</title>
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="ui.js"></script>
+  </head>
+  <body>
+    <header>
+      <strong>Privacy First <small id="version"></small></strong><span id="status">Starting…</span>
+    </header>
+    <main>
+      <p id="origin"></p>
+      <div role="alert" id="error" hidden></div>
+      <div role="status" id="message" hidden></div>
+      <section id="welcome" hidden>
+        <h1>Connect this computer</h1>
+        <p>
+          Sign in on your phone or in your browser. After approval your workspace receives this
+          computer’s tool inventory, health and supported event metadata. You choose which tools get
+          hooks.
+        </p>
+        <button class="primary" id="connect">Connect</button>
+        <details>
+          <summary>Advanced recovery</summary>
+          <label
+            >One-time enrollment code
+            <input type="password" id="code" autocomplete="off" maxlength="76"
+          /></label>
+          <button id="manual">Use code</button>
+        </details>
+      </section>
+      <section id="pair" hidden>
+        <h1>Confirm this computer</h1>
+        <div class="columns">
+          <img id="qr" alt="Pairing QR code" width="238" height="238" />
+          <div>
+            <p>
+              Scan with your phone. Check the computer name and phrase before approving in your
+              workspace.
+            </p>
+            <strong id="name"></strong>
+            <h2 id="phrase"></h2>
+            <p id="expires"></p>
+            <button id="browser" class="primary">Use this browser</button>
+            <button id="cancel">Cancel</button>
+          </div>
+        </div>
+      </section>
+      <section id="dashboard" hidden>
+        <h1 id="workspace"></h1>
+        <dl id="facts"></dl>
+        <button id="refresh">Sync now</button>
+      </section>
+      <section id="setup" hidden>
+        <h2>Choose tools</h2>
+        <p>
+          Configuration is not proof of prevention. Monitoring only records activity. Test the
+          client separately before relying on enforcement.
+        </p>
+        <div id="tools"></div>
+        <button id="preview" class="primary">Preview setup or repair</button>
+        <button id="test">Test selected</button>
+        <pre id="changes" hidden></pre>
+        <button id="configure" class="primary" hidden>Configure selected</button>
+      </section>
+      <section>
+        <label><input id="login" type="checkbox" /> Launch at login in the background</label>
+        <p>
+          Closing this window keeps the agent running. Quit stops the listener; installed hooks may
+          refuse actions while it’s offline. Reopen from the tray or app launcher.
+        </p>
+        <button id="repair">Repair agent</button> <button id="disconnect">Disconnect…</button>
+        <button id="quit">Quit agent…</button>
+      </section>
+    </main>
+  </body>
+</html>
