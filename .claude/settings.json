@@ -1,0 +1,70 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "base=\"$CLAUDE_PROJECT_DIR/local-agent/\"\n\"$base/.venv/bin/python\" \"$base/src/privacy/automatic.py\" || echo '{\"continue\":false,\"stopReason\":\"Privacy hook failed\"}'",
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "base=\"$CLAUDE_PROJECT_DIR/local-agent/\"\n\"$base/.venv/bin/python\" \"$base/src/privacy/automatic.py\" || echo '{\"continue\":false,\"stopReason\":\"Privacy hook failed\"}'",
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "base=\"$CLAUDE_PROJECT_DIR/local-agent/\"\n\"$base/.venv/bin/python\" \"$base/src/privacy/automatic.py\" || echo '{\"continue\":false,\"stopReason\":\"Privacy hook failed\"}'",
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "base=\"$CLAUDE_PROJECT_DIR/local-agent/\"\n\"$base/.venv/bin/python\" \"$base/src/privacy/automatic.py\" || echo '{\"continue\":false,\"stopReason\":\"Privacy hook failed\"}'",
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "base=\"$CLAUDE_PROJECT_DIR/local-agent/\"\n\"$base/.venv/bin/python\" \"$base/src/privacy/automatic.py\" || echo '{\"continue\":false,\"stopReason\":\"Privacy hook failed\"}'",
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "base=\"$CLAUDE_PROJECT_DIR/local-agent/\"\n\"$base/.venv/bin/python\" \"$base/src/privacy/automatic.py\" || echo '{\"continue\":false,\"stopReason\":\"Privacy hook failed\"}'",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}

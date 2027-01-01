@@ -22,3 +22,20 @@ data/*.sqlite-wal
 logs/
 *.log
 coverage/
+
+.venv/
+__pycache__/
+pii_secret_bundle/
+pii_secret_bundle.zip
+/pii_retrain_v2.zip
+/training_v2.zip
+
+# Training v2: scripts and metrics may be tracked; private data and weights may not
+/training_v2/*.jsonl
+/training_v2/.venv/
+/training_v2/.cache_ner/
+/training_v2/smoke/
+/training_v2/tokenizer/
+/training_v2/checkpoints/**
+!/training_v2/checkpoints/
+!/training_v2/checkpoints/*.json

@@ -145,19 +145,39 @@ if [[ "${TOKEN_VALID}" == false ]]; then
   fi
 fi
 
-# 4. Ensure dependencies exist (and build local-agent if needed)
+# 4. Ensure dependencies exist (and repair corrupted/partial node_modules after moves)
 ensure_deps() {
   local name="$1"
   local dir="$2"
+  shift 2
+
+  local needs_install=false
   if [[ ! -d "${dir}/node_modules" ]]; then
+    needs_install=true
+  else
+    local marker
+    for marker in "$@"; do
+      if [[ ! -e "${dir}/${marker}" ]]; then
+        needs_install=true
+        break
+      fi
+    done
+  fi
+
+  if [[ "${needs_install}" == true ]]; then
     echo "[SETUP] Installing dependencies for ${name}..."
-    (cd "${dir}" && npm install)
+    if [[ -f "${dir}/package-lock.json" ]]; then
+      (cd "${dir}" && npm ci)
+    else
+      rm -rf "${dir}/node_modules"
+      (cd "${dir}" && npm install)
+    fi
   fi
 }
 
-ensure_deps "backend" "${BACKEND_DIR}"
-ensure_deps "local-agent" "${AGENT_DIR}"
-ensure_deps "frontend" "${FRONTEND_DIR}"
+ensure_deps "backend" "${BACKEND_DIR}" "node_modules/.bin/nest"
+ensure_deps "local-agent" "${AGENT_DIR}" "node_modules/.bin/tsc" "node_modules/dotenv/dist/index.cjs"
+ensure_deps "frontend" "${FRONTEND_DIR}" "node_modules/.bin/vite"
 
 # 5. Database migration reminder or optional migration execution
 if [[ "${RUN_MIGRATIONS}" == true ]]; then
@@ -178,7 +198,7 @@ elif [[ ! -f "${AGENT_DIR}/.claude/settings.json" ]]; then
   echo "[INFO] Run \`./start-project.sh --setup-hooks\` or \`cd local-agent && npm run setup:hooks\` when ready."
 fi
 
-if [[ ! -f "${AGENT_DIR}/dist/main.js" ]]; then
+if [[ ! -f "${AGENT_DIR}/dist/main.js" ]] || [[ -n "$(find "${AGENT_DIR}/src" -type f -newer "${AGENT_DIR}/dist/main.js" -print -quit 2>/dev/null)" ]] || [[ "${AGENT_DIR}/tsconfig.build.json" -nt "${AGENT_DIR}/dist/main.js" ]]; then
   echo "[BUILD] Building local-agent/..."
   (cd "${AGENT_DIR}" && npm run build)
 fi

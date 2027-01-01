@@ -1,0 +1,28 @@
+{
+  "windows": 17309,
+  "counts": {
+    "O": 2436117,
+    "B-SECRET_KEY": 950,
+    "I-SECRET_KEY": 27855,
+    "B-PASSWORD": 1374,
+    "I-PASSWORD": 4352,
+    "B-AUTH_TOKEN": 189,
+    "I-AUTH_TOKEN": 10583,
+    "B-PRIVATE_KEY": 161,
+    "I-PRIVATE_KEY": 37036,
+    "B-PERSON": 18566,
+    "I-PERSON": 39514,
+    "B-EMAIL": 4956,
+    "I-EMAIL": 32592,
+    "B-PHONE": 3306,
+    "I-PHONE": 19663,
+    "B-FINANCIAL_ID": 3636,
+    "I-FINANCIAL_ID": 14907,
+    "B-GOV_ID": 3203,
+    "I-GOV_ID": 14465,
+    "B-NETWORK_ID": 607,
+    "I-NETWORK_ID": 8695,
+    "B-LOCATION": 9520,
+    "I-LOCATION": 34322
+  }
+}

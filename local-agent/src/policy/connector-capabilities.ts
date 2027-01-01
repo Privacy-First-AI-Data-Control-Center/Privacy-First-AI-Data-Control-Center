@@ -49,6 +49,14 @@ export const DEFAULT_CONNECTOR_CAPABILITIES: Readonly<
     canObserveOutput: true,
     canEnforceNetworkEgress: false,
   }),
+  codex: Object.freeze({
+    connector: 'codex',
+    canDeny: true,
+    canWarn: true,
+    canRewriteInput: false,
+    canObserveOutput: true,
+    canEnforceNetworkEgress: false,
+  }),
 });
 
 export type ConnectorCapabilityOverrides = Partial<

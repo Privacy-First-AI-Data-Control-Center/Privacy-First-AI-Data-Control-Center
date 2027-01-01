@@ -8,7 +8,7 @@ TARGET_Project_CLAUDE_DIR="${AGENT_ROOT}/.claude"
 
 if [[ ! -f "${AGENT_ROOT}/.env" ]]; then
   cp "${AGENT_ROOT}/.env.example" "${AGENT_ROOT}/.env"
-  echo "[1/3] Created ${AGENT_ROOT}/.env from .env.example"
+  echo "[1/5] Created ${AGENT_ROOT}/.env from .env.example"
 fi
 
 # Read LOCAL_WEBHOOK_TOKEN and PORT from .env (or fall back to defaults)
@@ -101,7 +101,8 @@ cat <<EOF > "${TARGET_Project_CLAUDE_DIR}/settings.json"
 }
 EOF
 
-echo "[2/4] Generated ${TARGET_Project_CLAUDE_DIR}/settings.json pointing to ${HOOK_URL}"
+python3 "${AGENT_ROOT}/src/privacy/install_hooks.py"
+echo "[2/5] Generated ${TARGET_Project_CLAUDE_DIR}/settings.json pointing to ${HOOK_URL}"
 
 # Setup Cursor Hooks (~/.cursor/hooks.json) using the universal hook bridge
 BRIDGE_SCRIPT="${SCRIPT_DIR}/antigravity-hook-bridge.mjs"
@@ -134,5 +135,69 @@ cat <<EOF > "${CURSOR_DIR}/hooks.json"
   }
 }
 EOF
-echo "[3/4] Generated ${CURSOR_DIR}/hooks.json pointing to http://127.0.0.1:${PORT}/hooks/cursor"
-echo "[4/4] Claude Code, Antigravity, Gemini CLI & Cursor hooks are ready for ${AGENT_ROOT}!"
+echo "[3/5] Generated ${CURSOR_DIR}/hooks.json pointing to http://127.0.0.1:${PORT}/hooks/cursor"
+
+# Setup Antigravity Hooks (~/.gemini/config/hooks.json) while preserving other entries
+ANTIGRAVITY_CONFIG_DIR="${HOME}/.gemini/config"
+ANTIGRAVITY_HOOKS_FILE="${ANTIGRAVITY_CONFIG_DIR}/hooks.json"
+mkdir -p "${ANTIGRAVITY_CONFIG_DIR}"
+BRIDGE_SCRIPT_PATH="${BRIDGE_SCRIPT}" ANTIGRAVITY_HOOKS_FILE="${ANTIGRAVITY_HOOKS_FILE}" node -e '
+const fs = require("node:fs");
+const hooksFile = process.env.ANTIGRAVITY_HOOKS_FILE;
+const bridge = process.env.BRIDGE_SCRIPT_PATH;
+const quotedBridge = bridge.replace(/'\''/g, "'\''\\'\'''\''");
+
+let data = {};
+if (fs.existsSync(hooksFile)) {
+  const raw = fs.readFileSync(hooksFile, "utf8").trim();
+  if (raw) {
+    data = JSON.parse(raw);
+  }
+}
+
+data["privacy-first-ai-agent"] = {
+  enabled: true,
+  SessionStart: [
+    {
+      type: "command",
+      command: `node '\''${quotedBridge}'\'' SessionStart antigravity`,
+      timeout: 5,
+    },
+  ],
+  PreToolUse: [
+    {
+      matcher: "*",
+      hooks: [
+        {
+          type: "command",
+          command: `node '\''${quotedBridge}'\'' PreToolUse antigravity`,
+          timeout: 5,
+        },
+      ],
+    },
+  ],
+  PostToolUse: [
+    {
+      matcher: "*",
+      hooks: [
+        {
+          type: "command",
+          command: `node '\''${quotedBridge}'\'' PostToolUse antigravity`,
+          timeout: 5,
+        },
+      ],
+    },
+  ],
+  Stop: [
+    {
+      type: "command",
+      command: `node '\''${quotedBridge}'\'' Stop antigravity`,
+      timeout: 5,
+    },
+  ],
+};
+
+fs.writeFileSync(hooksFile, JSON.stringify(data, null, 2) + "\n", "utf8");
+'
+echo "[4/5] Updated ${ANTIGRAVITY_HOOKS_FILE} (privacy-first-ai-agent) -> ${BRIDGE_SCRIPT}"
+echo "[5/5] Claude Code, Antigravity, Gemini CLI & Cursor hooks are ready for ${AGENT_ROOT}!"

@@ -1,0 +1,10 @@
+transformers==4.55.4
+datasets==3.6.0
+accelerate==1.10.1
+seqeval==1.2.2
+onnxruntime==1.22.1
+onnx==1.18.0
+sentencepiece==0.2.1
+protobuf==5.29.5
+numpy==1.26.4
+pyarrow==19.0.1

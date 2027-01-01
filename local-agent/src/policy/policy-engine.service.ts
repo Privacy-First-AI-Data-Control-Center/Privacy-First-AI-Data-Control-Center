@@ -134,6 +134,8 @@ interface CompiledRule {
   rule: ActivePolicyRule;
   connectors: readonly string[];
   tools: readonly string[];
+  sensitiveTypes: readonly string[];
+  eventTypes: readonly string[];
   fileMatchers: readonly CompiledMatcher[];
   commandMatchers: readonly CompiledMatcher[];
   genericMatchers: readonly CompiledMatcher[];
@@ -208,6 +210,7 @@ function compileRule(rule: ActivePolicyRule): CompiledRule {
   const tools = [
     ...asStringArray(cond.tools),
     ...asStringArray(cond.toolNames),
+    ...asStringArray(cond.toolName),
   ].map((t) => t.toLowerCase());
 
   const rawFilePatterns = [
@@ -240,6 +243,9 @@ function compileRule(rule: ActivePolicyRule): CompiledRule {
     rule,
     connectors,
     tools,
+    sensitiveTypes: [...asStringArray(cond.sensitiveTypes), ...asStringArray(cond.sensitiveType),
+      ...asStringArray(cond.categories)].map(s => s.toLowerCase()),
+    eventTypes: [...asStringArray(cond.eventTypes), ...asStringArray(cond.eventType)].map(s => s.toLowerCase()),
     fileMatchers: rawFilePatterns.map(compilePatternStrict),
     commandMatchers: rawCommandPatterns.map(compilePatternStrict),
     genericMatchers: rawGenericPatterns.map(compilePatternStrict),
@@ -506,7 +512,7 @@ export class PolicyEngineService {
   public evaluateHook(
     payload: ClaudeCodeHookPayload,
     connectorSlug: ConnectorSlug,
-    options: { approvalId?: string; isOffline?: boolean } = {},
+    options: { approvalId?: string; isOffline?: boolean; inspectedText?: string; detectedCategories?: string[]; eventType?: string } = {},
   ): PolicyEvaluationResult {
     if (payload.hook_event_name !== 'PreToolUse') {
       return {
@@ -555,6 +561,9 @@ export class PolicyEngineService {
           filePaths,
           commands,
           rawText,
+          inspectedText: options.inspectedText,
+          categories: options.detectedCategories?.map(c => c.toLowerCase()),
+          eventType: options.eventType,
         });
         if (matchKind) {
           matches.push({
@@ -787,6 +796,9 @@ export class PolicyEngineService {
       filePaths: string[];
       commands: string[];
       rawText: string;
+      inspectedText?: string;
+      categories?: string[];
+      eventType?: string;
     },
   ): 'file' | 'command' | 'generic' | 'scope' | null {
     if (
@@ -802,6 +814,11 @@ export class PolicyEngineService {
     ) {
       return null;
     }
+
+    if (ctx.categories && compiled.sensitiveTypes.length &&
+        !compiled.sensitiveTypes.some(type => ctx.categories?.includes(type))) return null;
+    if (ctx.eventType && compiled.eventTypes.length &&
+        !compiled.eventTypes.includes(ctx.eventType)) return null;
 
     for (const matcher of compiled.fileMatchers) {
       for (const fp of ctx.filePaths) {
@@ -824,14 +841,16 @@ export class PolicyEngineService {
       for (const cmd of ctx.commands) {
         if (matcher.test(cmd)) return 'generic';
       }
-      if (matcher.test(ctx.rawText)) return 'generic';
+      if (matcher.test(ctx.rawText) || (ctx.inspectedText !== undefined && matcher.test(ctx.inspectedText))) return 'generic';
     }
 
     if (
       compiled.fileMatchers.length === 0 &&
       compiled.commandMatchers.length === 0 &&
       compiled.genericMatchers.length === 0 &&
-      (compiled.tools.length > 0 || compiled.connectors.length > 0)
+      (compiled.tools.length > 0 || compiled.connectors.length > 0 ||
+        (ctx.categories && compiled.sensitiveTypes.length > 0) ||
+        (ctx.eventType && compiled.eventTypes.length > 0))
     ) {
       return 'scope';
     }

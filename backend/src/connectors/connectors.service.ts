@@ -27,12 +27,18 @@ const DEFAULT_CONNECTORS: Array<
         vendor: 'Google DeepMind',                                                                                                                                                         
         documentationUrl: 'https://antigravity.google/docs',                                                                                                                               
       },                                                                                                                                                                                   
-      {                                                                                                                                                                                    
-        slug: 'cursor',                                                                                                                                                                    
-        displayName: 'Cursor',                                                                                                                                                             
-        vendor: 'Anysphere',                                                                                                                                                               
-        documentationUrl: 'https://docs.cursor.com',                                                                                                                                       
-      },                                                                                                                                                                                   
+      {
+        slug: 'cursor',
+        displayName: 'Cursor',
+        vendor: 'Anysphere',
+        documentationUrl: 'https://docs.cursor.com',
+      },
+      {
+        slug: 'codex',
+        displayName: 'OpenAI Codex CLI',
+        vendor: 'OpenAI',
+        documentationUrl: 'https://developers.openai.com/codex/hooks',
+      },
     ];  
     
      const CONNECTOR_CAPABILITIES_CATALOG: Record<string, ConnectorCapabilityDefinition[]> = {                                                                                              
@@ -70,14 +76,34 @@ const DEFAULT_CONNECTORS: Array<
           description: 'Applies workspace allow/warn/block policy decisions.',                                                                                                             
         },                                                                                                                                                                                 
       ],                                                                                                                                                                                   
-      cursor: [                                                                                                                                                                            
-        {                                                                                                                                                                                  
-          code: 'telemetry.workspace_scan',                                                                                                                                                
-          name: 'Workspace Context Telemetry',                                                                                                                                             
-          type: 'monitoring',                                                                                                                                                              
-          description: 'Detects context files and commands shared with AI assistants.',                                                                                                    
-        },                                                                                                                                                                                 
-      ],                                                                                                                                                                                   
+      cursor: [
+        {
+          code: 'telemetry.workspace_scan',
+          name: 'Workspace Context Telemetry',
+          type: 'monitoring',
+          description: 'Detects context files and commands shared with AI assistants.',
+        },
+      ],
+      codex: [
+        {
+          code: 'hook.pre_tool_use',
+          name: 'Codex Pre-Tool Execution Hook',
+          type: 'control',
+          description: 'Intercepts Codex shell/exec commands, apply_patch file edits, and MCP calls before execution via ~/.codex/hooks.json.',
+        },
+        {
+          code: 'hook.post_tool_use',
+          name: 'Codex Post-Tool Telemetry Hook',
+          type: 'monitoring',
+          description: 'Captures sanitized post-execution telemetry after Codex tool calls complete.',
+        },
+        {
+          code: 'hook.session_lifecycle',
+          name: 'Codex Session & Prompt Lifecycle',
+          type: 'monitoring',
+          description: 'Observes SessionStart, UserPromptSubmit, Stop, SubagentStop, and SessionEnd events.',
+        },
+      ],
     }; 
 
 @Injectable()

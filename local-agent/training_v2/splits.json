@@ -1,0 +1,58 @@
+{
+  "audit": {
+    "input": 241615,
+    "conflicting_texts": 96,
+    "unique_texts": 237878
+  },
+  "val": {
+    "rows": 11890,
+    "negatives": 1209,
+    "entities": {
+      "PERSON": 18566,
+      "LOCATION": 9520,
+      "EMAIL": 4956,
+      "PHONE": 3306,
+      "GOV_ID": 3203,
+      "FINANCIAL_ID": 3636,
+      "SECRET_KEY": 945,
+      "PASSWORD": 1374,
+      "NETWORK_ID": 607,
+      "AUTH_TOKEN": 185,
+      "PRIVATE_KEY": 35
+    }
+  },
+  "test": {
+    "rows": 11890,
+    "negatives": 1209,
+    "entities": {
+      "PERSON": 18121,
+      "EMAIL": 4949,
+      "LOCATION": 9413,
+      "GOV_ID": 3118,
+      "FINANCIAL_ID": 3655,
+      "PHONE": 3373,
+      "SECRET_KEY": 983,
+      "PASSWORD": 1356,
+      "AUTH_TOKEN": 193,
+      "NETWORK_ID": 642,
+      "PRIVATE_KEY": 39
+    }
+  },
+  "train": {
+    "rows": 214002,
+    "negatives": 21748,
+    "entities": {
+      "PERSON": 327188,
+      "FINANCIAL_ID": 65004,
+      "LOCATION": 171385,
+      "GOV_ID": 56064,
+      "PHONE": 60530,
+      "EMAIL": 89839,
+      "PASSWORD": 24657,
+      "SECRET_KEY": 17253,
+      "NETWORK_ID": 10818,
+      "AUTH_TOKEN": 3386,
+      "PRIVATE_KEY": 587
+    }
+  }
+}

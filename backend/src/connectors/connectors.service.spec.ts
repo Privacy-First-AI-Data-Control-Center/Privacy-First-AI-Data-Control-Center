@@ -29,4 +29,23 @@ describe('ConnectorsService', () => {
   it('should be defined', () => {
     expect(service).toBeDefined();
   });
+
+  it('seeds default connectors including codex on module init and exposes codex capabilities', async () => {
+    const repo = (service as unknown as { connectorRepo: { findOne: ReturnType<typeof vi.fn>; save: ReturnType<typeof vi.fn> } }).connectorRepo;
+    await service.onModuleInit();
+    expect(repo.save).toHaveBeenCalledWith(
+      expect.objectContaining({ slug: 'codex', displayName: 'OpenAI Codex CLI', vendor: 'OpenAI' }),
+    );
+
+    repo.findOne.mockResolvedValueOnce({
+      id: 4,
+      slug: 'codex',
+      displayName: 'OpenAI Codex CLI',
+    });
+    const caps = await service.getCapabilities(4);
+    expect(caps.slug).toBe('codex');
+    expect(caps.capabilities.map((c) => c.code)).toEqual(
+      expect.arrayContaining(['hook.pre_tool_use', 'hook.post_tool_use', 'hook.session_lifecycle']),
+    );
+  });
 });
