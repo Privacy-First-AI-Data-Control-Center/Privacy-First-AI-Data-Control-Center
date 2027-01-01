@@ -26,7 +26,14 @@ import { registerClaudeCodeRoute } from './routes/claude-code.route.js';
 import { createWebhookAuthPreHandler } from '../security/webhook-auth.js';
 import { registerHealthRoute } from './routes/health.route.js';
 
+import { ProtectedProject } from '../policy/protected-project.js';
+import type {ActivityScanner} from '../events/model-audit.js';
 export interface BuildServerOptions {
+  protectedRoot?:string;
+  selective?:boolean;
+  vault?:import('../policy/private-view.js').TokenSink;
+  strictWrites?: boolean;
+  activityScanner?:ActivityScanner;
   connectorCapabilities?: ConnectorCapabilityOverrides;
   keyProvider?: KeyProvider;
   configService?: ConfigService;
@@ -45,6 +52,10 @@ export async function buildServer(
   const resolvedDeviceId = resolveLocalDeviceId(config.agentDeviceId);
 
   const managed = Boolean(config.agentCredentialToken || config.agentWorkspaceId);
+
+  if ((options.strictWrites || options.protectedRoot !== undefined) && !managed) throw Error('Strict writes require a managed agent');
+  if(options.selective && !options.protectedRoot)throw Error('Select a protected project');
+  const project=options.protectedRoot===undefined?undefined:new ProtectedProject(options.protectedRoot,options.selective,options.vault);
   const scope = createHash('sha256').update(JSON.stringify([
     config.backendBaseUrl, config.agentWorkspaceId, resolvedDeviceId,
   ])).digest('hex');
@@ -169,6 +180,7 @@ export async function buildServer(
       storageLocked: managed && !memory && !store,
     });
 
+  if(options.vault)Object.defineProperty(server,'vaultActive',{value:()=>!backendClient.revoked&&policyEngine.status().sync==='applied'&&project?.active()===true});
   let flushing: ReturnType<BackendClient['flushPendingQueueBatch']> | undefined;
   function flush(limit: number) {
     return flushing ??= backendClient.flushPendingQueueBatch(queueService, limit)
@@ -229,6 +241,8 @@ export async function buildServer(
   }
 
   server.addHook('onClose', async () => {
+    project?.close();
+    options.activityScanner?.close();
     if (policySyncTimer) {
       clearInterval(policySyncTimer);
     }
@@ -286,8 +300,11 @@ export async function buildServer(
     queueService,
   });
   await registerClaudeCodeRoute(server, {
+    project,
     configService: config,
     hookHandler,
+    strictWrites: options.strictWrites,
+    activityScanner:options.activityScanner,
     policyEngine,
   });
 
@@ -304,12 +321,13 @@ export async function buildServer(
       'Local agent is UNENROLLED — events are queued locally on disk until AGENT_CREDENTIAL_TOKEN is configured or POST /enroll (with x-webhook-token) completes',
     );
   }
-  server.get('/policies', { preHandler: requireToken }, async () => policyEngine.status());
+  server.get('/policies', { preHandler: requireToken }, async () => ({...policyEngine.status(),detector:options.activityScanner?.ready===true}));
   server.post('/policies/sync', { preHandler: requireToken }, async () => {
     const result = await policyEngine.syncFromBackend();
     return {
       ...result,
       ...policyEngine.status(),
+      detector:options.activityScanner?.ready===true,
     };
   });
   server.post('/sync', { preHandler: requireToken }, async () => {

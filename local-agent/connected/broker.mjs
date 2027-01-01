@@ -53,7 +53,7 @@ async function handle(socket, current) {
       const result = await send(id, data, current.auth, post === true);
       if (session !== current) throw Error();
       if (!probe) activity.set(id, { lastEvent: new Date().toISOString(), state: 'monitoring' });
-      socket.end(result);
+      socket.end(typeof result === 'string' ? result : JSON.stringify(result));
     } catch {
       if (session === current)
         activity.set(id, { lastEvent: activity.get(id)?.lastEvent ?? null, state: 'broken' });

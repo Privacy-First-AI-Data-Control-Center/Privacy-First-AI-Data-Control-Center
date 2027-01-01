@@ -57,6 +57,29 @@
         <dl id="facts"></dl>
         <button id="refresh">Sync now</button>
       </section>
+      <section id="vault" hidden>
+        <details id="vault-panel">
+          <summary>Local vault · this computer only</summary>
+          <p>Copy references instead of values. Each service request needs your confirmation.</p>
+          <button id="vault-refresh">Refresh references</button>
+          <p id="vault-status" role="status"></p>
+          <fieldset id="vault-controls" hidden>
+            <legend>Saved references</legend>
+            <div id="vault-items"></div>
+            <label>Register a secret
+              <input type="password" id="vault-value" autocomplete="off" spellcheck="false" maxlength="8192" />
+            </label>
+            <button id="vault-put" class="primary">Save locally</button>
+            <h3>Local document viewer</h3>
+            <label>Paste masked text only. Use only email, phone, person or location references. Secret references cannot be restored.
+              <textarea id="vault-text" rows="4" autocomplete="off" spellcheck="false" maxlength="100000"></textarea>
+            </label>
+            <button id="vault-restore">Reveal for 30 seconds…</button>
+          </fieldset>
+          <button id="vault-clear">Clear inputs and viewer</button>
+          <pre id="vault-output" hidden></pre>
+        </details>
+      </section>
       <section id="setup" hidden>
         <h2>Choose tools</h2>
         <p>

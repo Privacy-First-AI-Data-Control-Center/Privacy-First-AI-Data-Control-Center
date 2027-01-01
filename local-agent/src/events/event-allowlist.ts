@@ -1,3 +1,4 @@
+import { auditFields } from './model-audit.js';
 import { z } from 'zod';
 
 export const PATH_CLASSES = [
@@ -42,6 +43,11 @@ export type CommandRiskLevel = (typeof COMMAND_RISK_LEVELS)[number];
 export const POLICY_REASON_CODES = [
   'NO_MATCH',
   'SENSITIVE_FILE_DENIED',
+  'SENSITIVE_CONTENT_DENIED',
+  'READ_SCAN_INCOMPLETE',
+  'STRICT_SCOPE_DENIED',
+  'SENSITIVE_WRITE_DENIED',
+  'WRITE_SCAN_INCOMPLETE',
   'DANGEROUS_COMMAND_DENIED',
   'SECRET_REDACTED',
   'APPROVAL_REQUIRED',
@@ -58,6 +64,11 @@ export type PolicyReasonCode = (typeof POLICY_REASON_CODES)[number];
 
 export const SAFE_REASON_MESSAGES: Record<PolicyReasonCode, string> = {
   NO_MATCH: 'Action allowed by local policy.',
+  SENSITIVE_CONTENT_DENIED: 'Sensitive file content detected. Access denied.',
+  READ_SCAN_INCOMPLETE: 'The file could not be fully inspected.',
+  STRICT_SCOPE_DENIED: 'Operation outside the protected project pilot.',
+  SENSITIVE_WRITE_DENIED: 'Strict writes: sensitive tool arguments detected.',
+  WRITE_SCAN_INCOMPLETE: 'Strict writes: a complete write could not be inspected.',
   SENSITIVE_FILE_DENIED: 'Access to a protected file category was denied by local privacy policy.',
   DANGEROUS_COMMAND_DENIED: 'High-risk command execution was denied by local privacy policy.',
   SECRET_REDACTED: 'Sensitive data detected and sanitized locally before proceeding.',
@@ -308,6 +319,7 @@ export const SafeEventMetadataSchema = z
     policyName: z.string().max(128).nullable().optional(),
     ruleId: z.number().int().positive().nullable().optional(),
     reasonCode: z.enum(POLICY_REASON_CODES).optional(),
+    ...z.object(auditFields).partial().shape,
     categories: z.array(z.string().max(64)).max(20).optional(),
     redactionCount: z.number().int().nonnegative().optional(),
     evaluationLatencyMs: z.number().int().nonnegative().optional(),
@@ -491,5 +503,7 @@ export function projectSafeMetadata(
     if (val !== null) projected.evaluationLatencyMs = val;
   }
 
+  const audit=z.object(auditFields).partial().safeParse(input);
+  if(audit.success && audit.data.modelStatus) Object.assign(projected,audit.data);
   return SafeEventMetadataSchema.parse(projected);
 }

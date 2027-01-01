@@ -1,3 +1,4 @@
+import { RecentActivity } from '../components/RecentActivity';
 import {useRefresh} from '../lib/live';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -113,6 +114,7 @@ function getDecisionCount(
 export function DashboardPage() {
   const { activeWorkspace, activeWorkspaceId, activeRole } = useWorkspace();
 
+  const [revision, setRevision] = useState(0);
   const [data, setData] = useState<DashboardData>(EMPTY_DATA);
   const [loading, setLoading] = useState<boolean>(false);
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -287,7 +289,7 @@ export function DashboardPage() {
 
         <button
           type="button"
-          onClick={() => void loadDashboard(activeWorkspaceId, true)}
+          onClick={() => { setRevision(n => n + 1); void loadDashboard(activeWorkspaceId, true); }}
           disabled={loading || refreshing}
           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 disabled:opacity-60"
         >
@@ -313,6 +315,8 @@ export function DashboardPage() {
           />
         )
       )}
+
+      <RecentActivity key={activeWorkspaceId} workspace={activeWorkspaceId} revision={revision} />
 
       {/* Top KPI Row */}
       {loading ? (

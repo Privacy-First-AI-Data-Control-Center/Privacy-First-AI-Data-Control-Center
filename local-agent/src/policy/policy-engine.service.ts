@@ -1,3 +1,4 @@
+import type { LocalBlock } from './protected-project.js';
 import { RemoteApproval } from './remote-approval.js';
 import type { SnapshotStore } from './snapshot-store.js';
 import { z } from 'zod';
@@ -599,7 +600,7 @@ export class PolicyEngineService {
   public evaluateHook(
     payload: ClaudeCodeHookPayload,
     connectorSlug: ConnectorSlug,
-    options: { incomplete?: boolean; approvalId?: string; isOffline?: boolean; inspectedText?: string; detectedCategories?: string[]; eventType?: string } = {},
+    options: { localBlock?: LocalBlock; incomplete?: boolean; approvalId?: string; isOffline?: boolean; inspectedText?: string; detectedCategories?: string[]; eventType?: string } = {},
   ): PolicyEvaluationResult {
     if (payload.hook_event_name !== 'PreToolUse') {
       return {
@@ -611,6 +612,14 @@ export class PolicyEngineService {
         reasonCode: 'NO_MATCH',
         reason: null,
         categories: [],
+      };
+    }
+
+    // A local safety denial must take precedence over approval creation and consumption.
+    if (options.localBlock) {
+      return {
+        decision: 'BLOCK', policyId: null, policyVersionId: null, policyName: null, ruleId: null,
+        reasonCode: options.localBlock, reason: SAFE_REASON_MESSAGES[options.localBlock], categories: [],
       };
     }
 

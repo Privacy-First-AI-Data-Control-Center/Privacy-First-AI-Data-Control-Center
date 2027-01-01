@@ -7,9 +7,14 @@ p="$HOME/privacy-build-tools"
 origin=http://127.0.0.1:5173
 out="$p/rehearsal"  # must not exist; choose a NEW directory for every build
 bash local-agent/release/test.sh
-bash local-agent/release/build.sh "$origin" "$p/runtime" "$out"
+bash local-agent/release/test-model.sh
+bash local-agent/release/build.sh "$origin" "$p/runtime" "$out" --linux-only
 bash local-agent/release/verify.sh "$out" "$origin"
 ```
+
+`--linux-only` skips Windows inputs, NSIS and 7z; omit it to also build the **rules-only Windows** installer. Only the Linux portable and deb include the ONNX activity detector. This is local audit, not a claim of model-based enforcement.
+
+`bash local-agent/release/stage-model.sh APP_ROOT` requires an existing app directory without `detector/`, the local `.venv` linked to uv CPython 3.12 Linux x64, installed NumPy, ONNX Runtime and tokenizers wheels, Ubuntu common-licenses and `local-agent/pii_secret_bundle/onnx_fp32`. No downloads or training data are needed for staging. The worker itself inserts its resolved directory under `-I`; pass absolute `PFAI_MODEL_DIR` pointing to `detector/model`. `test-model.sh` moves a temporary staged app and checks isolated inference on synthetic inputs. The system Python/Secret Service dependencies are still required for keyring access. Review model redistribution rights separately from the bundled runtime notices.
 
 Use a canonical HTTPS origin without trailing slash, credentials, query or path for distribution. Loopback HTTP is a development exception only, not phone connectivity. Freeze source edits and bump desktop/package.json before a release. The builder stages TypeScript outside the checkout, installs both locked production trees with scripts disabled (npm registry access needed unless cached), and writes only new versioned EXE, deb, portable tar.gz and SHA256SUMS outputs. No installers are run. Hashes detect corruption, not publisher identity. Sign and regenerate checksums before publishing.
 

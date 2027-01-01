@@ -2,6 +2,11 @@
 # Cross-build on Ubuntu from the locked production dependency sets.
 set -euo pipefail
 umask 022
+if [[ $# != 3 && ! ( $# == 4 && $4 == --linux-only ) ]]; then
+ echo 'usage: build.sh ORIGIN RUNTIME NEW_OUTPUT [--linux-only]' >&2; exit 2
+fi
+windows=true
+if [[ ${4:-} == --linux-only ]]; then windows=false; fi
 src=$(cd "$(dirname "$0")/.." && pwd -P)
 origin=${1:?origin}; out=${3:?new output directory}
 node -e '
@@ -16,15 +21,17 @@ runtime=$(realpath -e "$2")
 cache=$(dirname "$(dirname "$runtime")")
 win=${WIN_PAYLOAD:-$cache/win-build/payload}
 linux=${LINUX_NODE:-$cache/ubuntu-build/node.tar.xz}
-if ! command -v makensis >/dev/null; then
+if $windows && ! command -v makensis >/dev/null; then
  export PATH="$cache/win-build/tools/usr/bin:$PATH" NSISDIR="$cache/win-build/tools/usr/share/nsis"
 fi
 check(){ printf '%s  %s\n' "$1" "$2" | sha256sum -c -; }
 check 274b637d90afc70e027efac2423161769b4ccc953c3af248d0287af6e6fe5d4c "$runtime/electron-v45.8.3-linux-x64.zip"
-check ecd177071a451c969516cc945187ea1c9dcd5c95804c852081e8d36a994c7600 "$runtime/electron-v45.8.3-win32-x64.zip"
 check 1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce "$linux"
-check dccc52de28d8df2ee22d2062424f8c563070d95d8ad70c54c4bf01d590dec14f "$win/node.exe"
-check c738ae413cf561f174e34f6961f8ca458aae2369a73640dda6234c629b98bcc4 "$win/NODE-LICENSE.txt"
+if $windows; then
+ check ecd177071a451c969516cc945187ea1c9dcd5c95804c852081e8d36a994c7600 "$runtime/electron-v45.8.3-win32-x64.zip"
+ check dccc52de28d8df2ee22d2062424f8c563070d95d8ad70c54c4bf01d590dec14f "$win/node.exe"
+ check c738ae413cf561f174e34f6961f8ca458aae2369a73640dda6234c629b98bcc4 "$win/NODE-LICENSE.txt"
+fi
 version=$(node -p 'require(process.argv[1]).version' "$src/desktop/package.json")
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 work=$(mktemp -d "$(dirname "$(realpath -m "$out")")/.pack.XXXXXXXX")
@@ -58,21 +65,25 @@ stage(){
  rm "$2/resources/default_app.asar"
  cp -R app "$2/resources/app"
 }
-stage win32 payload
-mv payload/electron.exe payload/PrivacyFirstAgent.exe
-cp "$win/node.exe" payload/resources/app/bin/
-cp "$win/NODE-LICENSE.txt" payload/resources/app/
-cp "$src/release/setup.nsi" .
-exe=PrivacyFirstAgent-$version-Setup-x64.exe
-makensis -V2 -DVERSION="$version" -DOUTPUT="artifacts/$exe" setup.nsi
-7z t "artifacts/$exe"
-rm -rf payload
+if $windows; then
+ stage win32 payload
+ mv payload/electron.exe payload/PrivacyFirstAgent.exe
+ cp "$win/node.exe" payload/resources/app/bin/
+ cp "$win/NODE-LICENSE.txt" payload/resources/app/
+ cp "$src/release/setup.nsi" .
+ exe=PrivacyFirstAgent-$version-Setup-x64.exe
+ makensis -V2 -DVERSION="$version" -DOUTPUT="artifacts/$exe" setup.nsi
+ 7z t "artifacts/$exe"
+ rm -rf payload
+fi
 base=root/opt/privacy-first-agent
 mkdir -p root/{DEBIAN,opt,usr/share/applications,usr/share/icons/hicolor/512x512/apps}
 stage linux "$base"
 mv "$base/electron" "$base/start"
 chmod 755 "$base/start" "$base/chrome-sandbox"
 agent=$base/resources/app
+bash "$src/release/stage-model.sh" "$agent"
+bash "$src/release/check-model.sh" "$agent"
 tar -xJf "$linux" --strip-components=2 -C "$agent/bin" node-v22.23.4-linux-x64/bin/node
 tar -xJOf "$linux" node-v22.23.4-linux-x64/LICENSE > "$agent/NODE-LICENSE"
 "$agent/bin/node" --version
@@ -91,6 +102,6 @@ chmod -R a+rX root
 tar -C root/opt --owner=0 --group=0 -cf - privacy-first-agent | gzip -1 > "artifacts/PrivacyFirstAgent-$version-Ubuntu-x64.tar.gz"
 chmod 4755 "$base/chrome-sandbox"
 dpkg-deb -Zzstd -z4 --threads-max=2 --root-owner-group --build root "artifacts/privacy-first-agent_${version}_amd64.deb"
-(cd artifacts; sha256sum *.deb *.exe *.tar.gz > SHA256SUMS; sha256sum -c SHA256SUMS)
+(cd artifacts; shopt -s nullglob; sha256sum *.deb *.exe *.tar.gz > SHA256SUMS; sha256sum -c SHA256SUMS)
 mkdir "$out"
 mv artifacts/* "$out/"

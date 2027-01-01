@@ -66,7 +66,11 @@ function setup() {
   );
   const ingest = (metadata: Record<string, unknown>, item = event) =>
     service.processBatch(
-      { deviceId: 'untrusted', sentAt: event.occurredAt, events: [{ ...item, metadata }] },
+      {
+        deviceId: 'untrusted',
+        sentAt: event.occurredAt,
+        events: [{ ...item, metadata }],
+      },
       auth,
     );
   return {
@@ -87,15 +91,23 @@ describe('Agent ingestion', () => {
   it('requires the exact version and policy in the authenticated workspace, never falls back on mismatch', async () => {
     const { versions, ingest, decisions } = setup();
     versions.findOne.mockResolvedValue(null);
-    await ingest({ policyDecision: 'BLOCK', policyVersionId: 9, policyId: 8, ruleId: 11 });
+    await ingest({
+      policyDecision: 'BLOCK',
+      policyVersionId: 9,
+      policyId: 8,
+      ruleId: 11,
+    });
     expect(versions.findOne).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 9, policy: { id: 8, workspace: { id: 7 } } } }),
+      expect.objectContaining({
+        where: { id: 9, policy: { id: 8, workspace: { id: 7 } } },
+      }),
     );
     expect(versions.findOne).toHaveBeenCalledTimes(1);
     expect(decisions.save).not.toHaveBeenCalled();
   });
   it('scopes policy-only fallback, integration and source by authenticated identities', async () => {
-    const { ingest, versions, integrations, sources, events, decisions } = setup();
+    const { ingest, versions, integrations, sources, events, decisions } =
+      setup();
     await ingest({ policyDecision: 'BLOCK', policyId: 8 });
     expect(versions.findOne).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -107,7 +119,9 @@ describe('Agent ingestion', () => {
     expect(integrations.findOne).toHaveBeenCalledWith({
       where: { workspace: { id: 7 }, connectorType: { id: 2 }, deviceId: '42' },
     });
-    expect(sources.findOne.mock.calls[0][0].where).toMatchObject({ sourceInstance: '7:42:cursor' });
+    expect(sources.findOne.mock.calls[0][0].where).toMatchObject({
+      sourceInstance: '7:42:cursor',
+    });
     expect(events.save.mock.calls[0][0].deviceId).toBe('42');
   });
 });
@@ -136,16 +150,108 @@ const fields = (
   }>,
 ) =>
   Object.fromEntries(
-    attrs.map((a) => [a.attributeKey, a.stringValue ?? a.numericValue ?? a.booleanValue]),
+    attrs.map((a) => [
+      a.attributeKey,
+      a.stringValue ?? a.numericValue ?? a.booleanValue,
+    ]),
   );
+const model = {
+  modelStatus: 'onnx',
+  modelCategories: ['EMAIL', 'PERSON'],
+  modelCount: 3,
+  auditMaskCount: 2,
+  modelLatencyMs: 0,
+};
+const validate = (data: object) =>
+  validateSync(plainToInstance(SafeEventMetadataDto, data), {
+    whitelist: true,
+    forbidNonWhitelisted: true,
+  }).map((err) => err.property);
+it('accepts only bounded local model metadata and rejects raw fields', () => {
+  for (const modelStatus of ['onnx', 'rules_only', 'failed', 'skipped']) {
+    expect(validate({ ...model, modelStatus })).toEqual([]);
+  }
+  expect(
+    validate({
+      modelCategories: [],
+      modelCount: 10000,
+      auditMaskCount: 0,
+      modelLatencyMs: 60000,
+    }),
+  ).toEqual([]);
+  for (const [key, invalid] of Object.entries({
+    modelStatus: ['raw-canary', null, ['onnx']],
+    modelCategories: [
+      'EMAIL',
+      ['EMAIL', 'EMAIL_ADDRESS'],
+      [{}],
+      Array(21).fill('EMAIL'),
+      null,
+    ],
+    modelCount: [-1, 10001, 1.5, '1', null],
+    auditMaskCount: [-1, 10001, 1.5, true, null],
+    modelLatencyMs: [-1, 60001, 0.5, '0', null],
+    modelPath: ['raw-canary'],
+    modelTimestamp: [event.occurredAt],
+    modelMatches: [['raw-canary']],
+  })) {
+    for (const value of invalid)
+      expect(validate({ [key]: value })).toEqual([key]);
+  }
+});
+it('persists model evidence separately from policy and audit masks once per event', async () => {
+  const { ingest, events, actions, alerts } = setup();
+  const metadata = {
+    ...model,
+    categories: ['EMAIL_ADDRESS'],
+    redactionCount: 0,
+    policyDecision: 'ALLOW',
+    enforcement: 'monitor_only',
+  };
+  await ingest(metadata);
+  const saved = events.save.mock.calls[0][0];
+  expect(fields(saved.attributes)).toEqual({
+    ...metadata,
+    connector: 'cursor',
+    categories: '["EMAIL_ADDRESS"]',
+    modelCategories: '["EMAIL","PERSON"]',
+  });
+  expect(saved.attributes).toContainEqual(
+    expect.objectContaining({
+      attributeKey: 'modelCategories',
+      valueType: 'json',
+    }),
+  );
+  events.findOne.mockResolvedValue(saved);
+  expect(await ingest({ ...metadata, auditMaskCount: 5 })).toMatchObject({
+    duplicateCount: 1,
+    acceptedCount: 0,
+  });
+  expect(events.save).toHaveBeenCalledOnce();
+  expect(actions.save).not.toHaveBeenCalled();
+  expect(alerts.createAlert).not.toHaveBeenCalled();
+});
+it('drops invalid model evidence even when validation is bypassed', async () => {
+  const { ingest, events } = setup();
+  await ingest({
+    modelStatus: 'raw-canary',
+    modelCategories: ['EMAIL', 'raw-canary'],
+    modelCount: 10001,
+    auditMaskCount: -1,
+    modelLatencyMs: 0.1,
+    modelPath: 'raw-canary',
+  });
+  expect(fields(events.save.mock.calls[0][0].attributes)).toEqual({
+    connector: 'cursor',
+  });
+});
 it('accepts structured agent receipts, rejects malformed snapshots and unknown metadata', () => {
-  const validate = (data: object) =>
-    validateSync(plainToInstance(SafeEventMetadataDto, data), {
-      whitelist: true,
-      forbidNonWhitelisted: true,
-    }).map((err) => err.property);
-  expect(validate({ ...decision, reasonCode: 'APPROVAL_CONSUMED' })).toEqual([]);
-  expect(validate({ policyVersion: 'bad', enforcement: 'blocked', command: 'raw' })).toEqual(
+  expect(validate({ ...decision, reasonCode: 'APPROVAL_CONSUMED' })).toEqual(
+    [],
+  );
+  expect(
+    validate({ policyVersion: 'bad', enforcement: 'blocked', command: 'raw' }),
+  ).toEqual(
     expect.arrayContaining(['policyVersion', 'enforcement', 'command']),
   );
 });
@@ -220,18 +326,82 @@ it('returns only reprojected legacy attributes on all drilldown routes and scope
     payloadReference: raw,
     correlationId: raw,
     attributes: [
-      { id: 1, attributeKey: 'connector', valueType: 'string', stringValue: 'cursor' },
-      { id: 2, attributeKey: 'policyVersion', valueType: 'string', stringValue: policyVersion },
-      { id: 3, attributeKey: 'ruleId', valueType: 'number', numericValue: 11, stringValue: raw },
+      {
+        id: 1,
+        attributeKey: 'connector',
+        valueType: 'string',
+        stringValue: 'cursor',
+      },
+      {
+        id: 2,
+        attributeKey: 'policyVersion',
+        valueType: 'string',
+        stringValue: policyVersion,
+      },
+      {
+        id: 3,
+        attributeKey: 'ruleId',
+        valueType: 'number',
+        numericValue: 11,
+        stringValue: raw,
+      },
       { id: 4, attributeKey: 'command', valueType: 'string', stringValue: raw },
-      { id: 5, attributeKey: 'reasonCode', valueType: 'string', stringValue: raw },
+      {
+        id: 5,
+        attributeKey: 'reasonCode',
+        valueType: 'string',
+        stringValue: raw,
+      },
       {
         id: 6,
         attributeKey: 'categories',
         valueType: 'json',
         stringValue: '["PRIVATE_KEY","raw-canary"]',
       },
-      { id: 7, attributeKey: 'tool', valueType: 'string', stringValue: 'Read', isSensitive: true },
+      {
+        id: 7,
+        attributeKey: 'tool',
+        valueType: 'string',
+        stringValue: 'Read',
+        isSensitive: true,
+      },
+      {
+        id: 8,
+        attributeKey: 'modelCategories',
+        valueType: 'json',
+        stringValue: '["EMAIL","PERSON"]',
+      },
+      {
+        id: 9,
+        attributeKey: 'modelStatus',
+        valueType: 'string',
+        stringValue: 'onnx',
+      },
+      {
+        id: 10,
+        attributeKey: 'auditMaskCount',
+        valueType: 'number',
+        numericValue: 2,
+      },
+      {
+        id: 11,
+        attributeKey: 'modelCount',
+        valueType: 'number',
+        numericValue: 3,
+      },
+      {
+        id: 12,
+        attributeKey: 'modelLatencyMs',
+        valueType: 'number',
+        numericValue: 0,
+      },
+      {
+        id: 13,
+        attributeKey: 'modelStatus',
+        valueType: 'string',
+        stringValue: 'failed',
+        isRedacted: true,
+      },
     ],
   };
   events.findOne.mockResolvedValue(row);
@@ -245,7 +415,12 @@ it('returns only reprojected legacy attributes on all drilldown routes and scope
     getManyAndCount: vi.fn().mockResolvedValue([[row], 1]),
   };
   Object.assign(events, { createQueryBuilder: () => qb });
-  const list = await service.findAll(7, { integrationId: 4 });
+  const list = await service.findAll(7, { workspaceId: 99, integrationId: 4 });
+  expect(qb.where).toHaveBeenCalledWith('event.workspaceId = :workspaceId', {
+    workspaceId: 7,
+  });
+  expect(qb.take).toHaveBeenCalledWith(50);
+  expect(events.findOne).not.toHaveBeenCalled();
   const detail = await service.findOne(7, event.eventId);
   const attrs = await service.getEventAttributes(7, event.eventId);
   expect(JSON.stringify([list, detail, attrs]).includes(raw)).toBe(false);
@@ -255,13 +430,24 @@ it('returns only reprojected legacy attributes on all drilldown routes and scope
       policyVersion,
       ruleId: 11,
       categories: '["PRIVATE_KEY"]',
+      ...model,
+      modelCategories: '["EMAIL","PERSON"]',
     });
-    expect(values[0].id).toBe(1);
+    expect(values.find((a) => a.attributeKey === 'connector')?.id).toBe(1);
+    expect(values.find((a) => a.attributeKey === 'modelCategories')?.id).toBe(
+      8,
+    );
   }
-  expect(qb.leftJoinAndSelect).toHaveBeenCalledWith('event.attributes', 'attributes');
-  expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining('integrationId'), {
-    integrationId: 4,
-  });
+  expect(qb.leftJoinAndSelect).toHaveBeenCalledWith(
+    'event.attributes',
+    'attributes',
+  );
+  expect(qb.andWhere).toHaveBeenCalledWith(
+    expect.stringContaining('integrationId'),
+    {
+      integrationId: 4,
+    },
+  );
 });
 
 it('does not store untrusted envelope labels, source, or dedupe text or default to Claude', async () => {
@@ -276,11 +462,18 @@ it('does not store untrusted envelope labels, source, or dedupe text or default 
       confidence: raw,
       eventType: raw,
       category: raw,
-      source: { ...event.source, sourceKind: raw, integration: raw, connectorVersion: raw },
+      source: {
+        ...event.source,
+        sourceKind: raw,
+        integration: raw,
+        connectorVersion: raw,
+      },
     },
   );
   const saved = events.save.mock.calls[0][0];
-  expect(JSON.stringify([saved, sources.save.mock.calls]).includes(raw)).toBe(false);
+  expect(JSON.stringify([saved, sources.save.mock.calls]).includes(raw)).toBe(
+    false,
+  );
   expect(integrations.save).not.toHaveBeenCalled();
   expect(fields(saved.attributes)).toEqual({
     policyDecision: 'ALLOW',
@@ -299,7 +492,10 @@ it('keeps retry detection scoped and normalizes agent severity for live filterin
     deviceId: '42',
   });
   events.findOne.mockResolvedValue(saved);
-  expect(await ingest({})).toMatchObject({ duplicateCount: 1, acceptedCount: 0 });
+  expect(await ingest({})).toMatchObject({
+    duplicateCount: 1,
+    acceptedCount: 0,
+  });
 });
 
 it('recognizes pre-upgrade retries by workspace event UUID before insert', async () => {
@@ -325,4 +521,30 @@ it('does not link disconnected integrations or fabricate secret-file findings fr
   expect(integrations.save).not.toHaveBeenCalled();
   expect(alerts.createAlert.mock.calls[0][1].title).toMatch(/observed/i);
   expect((repos[15] as typeof events).save).not.toHaveBeenCalled();
+});
+it('round trips only allowlisted inspection scopes and denial reasons', async () => {
+  const { project, attributesFor, readAttributes } = await import('./event-metadata.js');
+  const check = (key: string, codes: string[]) => {
+    for (const code of codes) {
+      const input = { [key]: code };
+      expect(validate(input)).toEqual([]);
+      expect(readAttributes(attributesFor(project(input))).attributes).toContainEqual(
+        expect.objectContaining({ attributeKey: key, stringValue: code }),
+      );
+    }
+    for (const invalid of ['unknown-code', [codes[0]], 1]) {
+      const input = { [key]: invalid };
+      expect(validate(input)).toContain(key);
+      expect(project(input)).not.toHaveProperty(key);
+      expect(readAttributes(attributesFor(input)).attributes).toEqual([]);
+    }
+  };
+  expect(validate({})).toEqual([]);
+  expect(project({})).not.toHaveProperty('inspectionScope');
+  expect(validate({ inspectionScope: null })).toContain('inspectionScope');
+  check('inspectionScope', ['file_content', 'tool_arguments', 'not_inspected']);
+  check('reasonCode', [
+    'WRITE_SCAN_INCOMPLETE', 'SENSITIVE_WRITE_DENIED', 'SENSITIVE_CONTENT_DENIED',
+    'READ_SCAN_INCOMPLETE', 'STRICT_SCOPE_DENIED',
+  ]);
 });

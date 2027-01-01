@@ -9,6 +9,7 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/main.js",
     "test": "vitest run",
+    "test:native": "node --test desktop/tests/*.test.mjs connected/agy-rewrite.test.mjs",
     "test:watch": "vitest",
     "test:privacy": ".venv/bin/python -m unittest discover -s tests/privacy",
     "test:live": ".venv/bin/python tests/privacy/live_stack_smoke.py",

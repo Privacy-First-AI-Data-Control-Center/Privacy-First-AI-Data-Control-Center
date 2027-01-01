@@ -10,4 +10,6 @@ for origin in http://127.0.0.1:5173 https://example.org; do
   if bash build.sh "$origin" "$t/runtime" "$t" >"$t/log" 2>&1; then exit 1; fi
   grep -q 'output already exists' "$t/log"
 done
-printf 'origin and overwrite guards passed\n'
+if bash build.sh https://example.org "$t" "$t/out" --unknown >"$t/log" 2>&1; then exit 1; fi
+grep -q 'usage:.*--linux-only' "$t/log" || { echo 'missing target validation'; exit 1; }
+printf 'origin, target and overwrite guards passed\n'

@@ -1,5 +1,6 @@
-const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, dialog } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, dialog, clipboard } = require('electron');
 const { fork } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
 const { join } = require('node:path');
 const { login } = require('./platform.cjs');
 const title = 'Privacy First Agent';
@@ -77,8 +78,10 @@ function call(action, data) {
       reject(Error('Worker unavailable'));
     };
     const done = (result) => {
+      // A tick and a vault operation can overlap. Never deliver a vault result to render().
+      if (Object.hasOwn(result, 'vault') !== (action === 'vault')) return;
       clear();
-      resolve(result);
+      resolve(action === 'vault' ? result.vault : result);
     };
     function clear() {
       child.off('exit', fail);
@@ -87,11 +90,83 @@ function call(action, data) {
     }
     child.once('exit', fail);
     child.once('error', fail);
-    child.once('message', done);
+    child.on('message', done);
     child.send({ action, data }, (err) => {
       if (err) fail();
     });
   });
+}
+const localPage = pathToFileURL(join(__dirname, 'index.html')).href;
+let vaultBusy = false;
+let visibilityEpoch = 0;
+async function manageVault(event, input) {
+  const failed = { failed: true };
+  const epoch = visibilityEpoch;
+  const child = worker;
+  const trusted = () => !quitting && child?.connected && worker === child && !win.isDestroyed() &&
+    win.isVisible() && !win.isMinimized() && epoch === visibilityEpoch &&
+    event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame &&
+    event.senderFrame?.url === localPage;
+  if (vaultBusy) return failed;
+  vaultBusy = true;
+  try {
+    if (!trusted()) return failed;
+    const { op, id, service, value, text } = input;
+    const command = { op };
+    if (['copy', 'request', 'revoke', 'remove'].includes(op)) {
+      if (typeof id !== 'string' || !/^[a-f0-9]{12}$/.test(id)) return failed;
+      command.id = id;
+    }
+    let message, detail;
+    switch (op) {
+      case 'list':
+      case 'copy':
+        break;
+      case 'put':
+        if (typeof value !== 'string' || !value.trim() || value.length > 8192) return failed;
+        command.value = value;
+        break;
+      case 'restore':
+        if (typeof text !== 'string' || !text || text.length > 100000) return failed;
+        command.text = text;
+        message = 'Reveal personal document values on this computer?';
+        detail = 'The local viewer will display restored text for up to 30 seconds.';
+        break;
+      case 'request': {
+        if (!['github-profile', 'openai-models'].includes(service)) return failed;
+        command.service = service;
+        const url = service === 'github-profile'
+          ? 'https://api.github.com/user' : 'https://api.openai.com/v1/models';
+        message = `Use secret ${id} once?`;
+        detail = `Send the secret as a credential for GET ${url}. Only the HTTP status is shown.`;
+        break;
+      }
+      case 'revoke':
+      case 'remove':
+        message = `${op === 'remove' ? 'Permanently delete' : 'Revoke'} local reference ${id}?`;
+        detail = 'This does not revoke a credential at its provider.';
+        break;
+      default:
+        return failed;
+    }
+    if (message) {
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'warning', buttons: ['Cancel', 'Confirm'], cancelId: 0, defaultId: 0, message, detail,
+      });
+      if (response !== 1 || !trusted()) return { cancelled: true };
+    }
+    const result = await call('vault', command);
+    if (!trusted()) return failed;
+    if (op === 'copy' && typeof result.token === 'string') {
+      clipboard.writeText(result.token);
+      return { ok: true };
+    }
+    return result;
+  } catch {
+    return failed;
+  } finally {
+    vaultBusy = false;
+  }
 }
 function exit(code = 0) {
   if (quitting) return;
@@ -200,6 +275,8 @@ async function ready() {
     show: false,
     backgroundColor: '#f3f7f6',
     webPreferences: {
+      partition: 'local-agent',
+      spellcheck: false,
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
@@ -208,6 +285,11 @@ async function ready() {
     },
   });
   win.setMenu(null);
+  ipcMain.handle('vault', manageVault);
+  for (const name of ['hide', 'minimize']) win.on(name, () => {
+    visibilityEpoch++;
+    win.webContents.send('vault-clear');
+  });
   win.on('close', (event) => {
     if (!quitting) {
       event.preventDefault();

@@ -5,3 +5,8 @@ contextBridge.exposeInMainWorld('agent', {
     ipcRenderer.on('view', (_event, view) => handler(view));
   },
 });
+
+contextBridge.exposeInMainWorld('localVault', {
+  invoke: (command) => ipcRenderer.invoke('vault', command),
+  onClear: (clear) => ipcRenderer.on('vault-clear', () => clear()),
+});

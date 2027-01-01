@@ -135,3 +135,37 @@ input[type='checkbox'] {
     display: block;
   }
 }
+
+#vault summary {
+  margin: 0;
+  font-weight: 600;
+}
+#vault fieldset {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+#vault-items article {
+  margin: 10px 0;
+  border-top: 1px solid #e1eae8;
+  padding: 10px 0;
+}
+#vault-items button {
+  margin-right: 6px;
+  padding: 6px 9px;
+}
+#vault label,
+#vault input,
+#vault textarea {
+  display: block;
+  width: 100%;
+}
+#vault textarea {
+  padding: 9px;
+  border: 1px solid #b2c8c5;
+  border-radius: 8px;
+  resize: vertical;
+}
+#vault-output {
+  user-select: none;
+}
