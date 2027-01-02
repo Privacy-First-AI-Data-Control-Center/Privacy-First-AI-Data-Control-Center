@@ -82,6 +82,7 @@ stage linux "$base"
 mv "$base/electron" "$base/start"
 chmod 755 "$base/start" "$base/chrome-sandbox"
 agent=$base/resources/app
+install -Dm755 "$src/ubuntu/privacy-project" root/usr/bin/privacy-project
 bash "$src/release/stage-model.sh" "$agent"
 bash "$src/release/check-model.sh" "$agent"
 tar -xJf "$linux" --strip-components=2 -C "$agent/bin" node-v22.23.4-linux-x64/bin/node

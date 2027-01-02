@@ -185,6 +185,15 @@ describe('PolicyService test & workspace simulator', () => {
     });
   });
 
+  it('matches a singular connector only for the selected integration in a version preview', async () => {
+    const { service } = makeService([{ id: 10 }], {
+      10: { id: 55, policy_rules: [{ id: 99, enabled: true, ruleType: RuleType.INTEGRATION,
+        condition: { connector: 'codex' }, effect: RuleEffect.BLOCK }] },
+    });
+    expect((await service.test(1, 10, { versionId: 55, integration: 'other' })).decision).toBe(RuleEffect.ALLOW);
+    expect((await service.test(1, 10, { versionId: 55, integration: 'Codex' })).decision).toBe(RuleEffect.BLOCK);
+  });
+
   it('supports both sensitiveTypes and sensitiveType in PolicyService.test', async () => {
     const policies = [{ id: 10, name: 'Sensitive Guard', priority: 1, status: PolicyStatus.ACTIVE }];
     const versions = {

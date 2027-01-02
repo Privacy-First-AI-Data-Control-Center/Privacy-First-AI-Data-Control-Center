@@ -74,6 +74,31 @@ it('scrubs the QR, resumes after sign-in and requires explicit confirmation', as
   );
   expect(await screen.findByText(/Pairing approved/)).toBeVisible();
 });
+it('replaces legacy block conditions without leaving hidden matches', async () => {
+  const condition = { sensitiveType:'API_KEY', categories:['EMAIL'], eventType:'file.read', toolName:'Read', pathClasses:['env_file'] };
+  const version = { id:3, versionNumber:1, policy_rules:[{id:8, ruleType:'SENSITIVE_DATA', effect:'BLOCK', enabled:true, position:0, condition}] };
+  const policy = { id:2, name:'Legacy', priority:10, status:'DISABLED', currentVersion:version };
+  const fetcher = setup('/policies', {
+    '/workspaces/5/policy':[policy], '/workspaces/5/policy/2':policy,
+    '/workspaces/5/policy/2/versions':[version], '/workspaces/5/devices':[],
+  });
+  await login();
+  fireEvent.click(await screen.findByText('Inspect'));
+  fireEvent.click(await screen.findByText('Edit policy'));
+  const sensitive = await screen.findByLabelText('Sensitive Types / Categories');
+  const events = screen.getByLabelText('Event Types');
+  const tools = screen.getByPlaceholderText('Read, Edit, Bash');
+  expect(sensitive).toHaveValue('API_KEY, EMAIL');
+  expect(events).toHaveValue('file.read');
+  expect(tools).toHaveValue('Read');
+  fireEvent.change(sensitive,{target:{value:'ENV_FILE'}});
+  fireEvent.change(events,{target:{value:''}});
+  fireEvent.change(tools,{target:{value:'Edit'}});
+  fireEvent.click(screen.getByText('Save version'));
+  await waitFor(()=>expect(fetcher.mock.calls.some(([,o])=>o.method==='PATCH')).toBe(true));
+  const [, opts] = fetcher.mock.calls.find(([,o])=>o.method==='PATCH')!;
+  expect(JSON.parse(String(opts.body)).rules[0].condition).toEqual({sensitiveTypes:['ENV_FILE'], toolNames:['Edit'], pathClasses:['env_file']});
+});
 it.each([false,true])('edits a scoped block preserving other fields (device only: %s)', async (deviceOnly) => {
   const rule = {
     id: 8,

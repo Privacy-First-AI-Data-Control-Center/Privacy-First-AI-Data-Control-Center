@@ -38,7 +38,7 @@ test('Python and terminal use owner-only socket with one approval per call',asyn
 });
 test('transport rejects shared directories, extra fields and unapproved calls',async t=>{
  const {listen}=await import('../execution.cjs');
- const dir=mkdtempSync(join(tmpdir(),'pf-safe-'));
+ const dir=mkdtempSync(join(tmpdir(),'p-'));
  t.after(()=>rmSync(dir,{recursive:true,force:true}));
  chmodSync(dir,0o755);
  assert.throws(()=>listen(dir,async()=>200));

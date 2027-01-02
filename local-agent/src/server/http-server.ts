@@ -55,10 +55,12 @@ export async function buildServer(
 
   if ((options.strictWrites || options.protectedRoot !== undefined) && !managed) throw Error('Strict writes require a managed agent');
   if(options.selective && !options.protectedRoot)throw Error('Select a protected project');
-  const project=options.protectedRoot===undefined?undefined:new ProtectedProject(options.protectedRoot,options.selective,options.vault);
   const scope = createHash('sha256').update(JSON.stringify([
     config.backendBaseUrl, config.agentWorkspaceId, resolvedDeviceId,
   ])).digest('hex');
+  const dir=process.env.PFAI_STATE_DIR;
+  const owner=managed&&dir&&config.agentWorkspaceId&&config.agentDeviceId?{dir,scope}:undefined;
+  const project=options.protectedRoot===undefined?undefined:new ProtectedProject(options.protectedRoot,options.selective,options.vault,owner);
   const memory = (config.isTest && !options.keyProvider && !options.queueService) || config.sqliteDbPath === ':memory:';
   // Never drain an old account's backlog under a new identity.
   const dbPath = memory ? ':memory:' : managed ? `${config.sqliteDbPath}.${scope.slice(0, 32)}` : config.sqliteDbPath;

@@ -120,7 +120,7 @@ export class PolicyController {
   @ApiOperation({ summary: 'Disable a policy' })
   @Post('/:policyId/disable')
   @WorkspaceRoles(Role.OWNER, Role.ADMIN)
-  async ArchivePolicy(
+  async DisablePolicy(
     @Param('workspaceId', ParseIntPipe) workspaceId: number,
     @Param('policyId', ParseIntPipe) policyId: number,
   ): Promise<Policies & { currentVersion: PolicyVersions | null }> {

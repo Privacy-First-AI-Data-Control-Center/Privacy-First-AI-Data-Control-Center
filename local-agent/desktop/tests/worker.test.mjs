@@ -21,7 +21,7 @@ test(
     const dir = mkdtempSync(join(tmpdir(), 'desk-worker-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     for (const name of ['desktop', 'connected', 'bin']) mkdirSync(join(dir, name));
-    for (const f of ['worker.mjs', 'platform.cjs', 'core.mjs', 'package.json'])
+    for (const f of ['worker.mjs', 'project-control.mjs', 'platform.cjs', 'core.mjs', 'package.json'])
       cpSync(new URL(f, desktop), join(dir, 'desktop', f));
     for (const f of ['desktop/node_modules', 'dist', 'windows', 'ubuntu', 'node_modules'])
       symlinkSync(new URL('../' + f, desktop), join(dir, f));

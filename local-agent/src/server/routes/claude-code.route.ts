@@ -60,6 +60,20 @@ export async function registerClaudeCodeRoute(
   // copy payload fields into diagnostics or upload rule selections.
   type CheckLabel='local'|'format'|'scope'|'metadata'|'policy'|'filtered'|'snapshot'|'allowed'|'unavailable'|'approval';
   let lastCheck:CheckLabel|undefined;
+  const scope=options.project;
+  if(scope)Object.defineProperty(app,'localReadScope',{value:Object.freeze({
+    get folder(){return scope.readFolder;},
+    get computer(){return scope.computerEnabled;},
+    get moderate(){return policyEngine?.status().protection?.tools.antigravity==='moderate';},
+    allowComputer:(restore:boolean)=>scope.allowComputer(restore),
+    get ready(){
+      const status=policyEngine?.status();
+      const mode=status?.protection?.tools.antigravity;
+      return status?.sync==='applied'&&(mode==='normal'||mode==='moderate')&&scope.active()&&options.activityScanner?.ready===true;
+    },
+    select:(path:string|null,restore=false)=>scope.selectReadFolder(path,restore),
+    locate:(code:string,token:string)=>scope.locateRead(code,token),
+  })});
   Object.defineProperty(app,'lastAgyCheck',{get:()=>lastCheck});
   for (const { path, connector } of HOOK_ROUTES) {
     app.post(
@@ -101,7 +115,7 @@ export async function registerClaudeCodeRoute(
 
         const isAgy=connector==='antigravity'&&parseResult.data.hook_event_name==='PreToolUse';
         let cause:CheckLabel='policy';
-        let detail:Check['detail']|'strict'|undefined;
+        let detail:Check['detail']|'strict'|'readPath'|'computer'|'invalid'|undefined;
         let evaluation;
         let receipt;
         let commit:(()=>Record<string,string>)|undefined;
@@ -155,6 +169,7 @@ export async function registerClaudeCodeRoute(
                 if(native==='write_file')delete metadata.Content;
                 if(native==='edit_file')delete metadata.Replacement;
                 const metadataReport=await inspectActivity(options.activityScanner,metadata);
+                if(metadataReport.modelStatus==='failed'||metadataReport.modelStatus==='rules_only')detail='scanner';
                 const safeMetadata=cleanAudit(metadataReport)&&!hookHandler.contentSensitive(JSON.stringify(metadata));
                 cause=!safeMetadata?'metadata':(!native||ctx.incomplete||
                   (native==='run_command'&&!knownDiscoveryFields(input)))?'format':'scope';
@@ -171,8 +186,9 @@ export async function registerClaudeCodeRoute(
                       text=>hookHandler.contentSensitive(text),mode,text=>hookHandler.contentCategories(text),exclude,
                       text=>!['ALLOW','WARN'].includes(policyEngine.evaluateHook(payload,connector,{
                         ...ctx,modeChecked:true,inspectedText:text,detectedCategories:hookHandler.contentCategories(text)
-                      }).decision));
-                  }
+                      }).decision),current,()=>before?.sync==='applied'&&policyEngine.status().sync==='applied'&&
+                        options.activityScanner?.ready===true&&current());
+                  }else if(pilot&&native==='read_file')cause='format';
                   if(options.strictWrites && (native==='write_file'||native==='edit_file')){
                     const reason=writeDenial(payload,await inspectActivity(options.activityScanner,input),ctx.detectedCategories??[],false);
                     if(reason)check={...blocked,denial:reason};
@@ -182,7 +198,11 @@ export async function registerClaudeCodeRoute(
                 check=await pilot!.check(payload,options.activityScanner,ctx.detectedCategories??[],!!ctx.incomplete,
                   text=>hookHandler.contentSensitive(text),undefined,undefined,local?.excluded);
               }
-              if(cause==='scope')detail=mode==='strict'?'strict':check.detail;
+              if(cause==='scope'){
+                detail=mode==='strict'?'strict':check.detail;
+                if(mode==='moderate'&&payload.nativeTool==='read_file'&&pilot&&check.denial==='STRICT_SCOPE_DENIED')
+                  detail=pilot.computerEnabled?(before?.sync==='applied'?'readPath':'invalid'):'computer';
+              }
               commit=check.commit;
               valid=check.valid;
               agyOverwrite=check.replacement;
@@ -229,7 +249,7 @@ export async function registerClaudeCodeRoute(
           return reply.code(202).send(receipt);
         }
         const { decision, policyId, policyName, ruleId, reasonCode, reason, policyVersion } = evaluation;
-        if(isAgy)lastCheck=decision==='BLOCK'?(reasonCode==='STRICT_SCOPE_DENIED'?cause:'policy'):
+        if(isAgy)lastCheck=decision==='BLOCK'?(reasonCode==='STRICT_SCOPE_DENIED'?(detail==='scanner'?'unavailable':cause):'policy'):
           decision==='REQUIRE_APPROVAL'?'approval':agyOverwrite?.CommandLine?'filtered':agyOverwrite?'snapshot':
           decision==='REDACT'?'policy':'allowed';
         const result = { ...receipt, policyId, policyName, ruleId, reasonCode, policyVersion };

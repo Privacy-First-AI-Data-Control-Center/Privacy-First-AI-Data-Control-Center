@@ -103,11 +103,21 @@ function createEmptyRuleDraft(position: number): RuleDraft {
 function strings(value:unknown):string[]{
  return Array.isArray(value)?value.map(String):value==null?[]:[String(value)];
 }
+const conditionKeys = {
+  sensitiveTypes: ['sensitiveTypes', 'sensitiveType', 'categories'],
+  eventTypes: ['eventTypes', 'eventType'],
+  tools: ['toolNames', 'tools', 'toolName'],
+  filePatterns: ['filePatterns'],
+  commandPatterns: ['commandPatterns'],
+} as const;
+function conditionText(condition: Record<string, unknown>, field: keyof typeof conditionKeys) {
+  return conditionKeys[field].flatMap(key => strings(condition[key])).join(', ');
+}
 function editDraft(rule:PolicyRule,index:number):RuleDraft {
  const c=rule.condition;
  return {...createEmptyRuleDraft(index),original:rule,ruleType:rule.ruleType,effect:rule.effect,position:rule.position,enabled:rule.enabled,
  filePatterns:strings(c.filePatterns).join(', '), commandPatterns:strings(c.commandPatterns).join(', '),
- sensitiveTypes:strings(c.sensitiveTypes).join(', '),eventTypes:strings(c.eventTypes).join(', '),tools:[...strings(c.tools),...strings(c.toolNames)].join(', '),
+ sensitiveTypes:conditionText(c,'sensitiveTypes'),eventTypes:conditionText(c,'eventTypes'),tools:conditionText(c,'tools'),
  scope:{deviceIds:strings(c.deviceIds),connectors:Array.from(new Set([...strings(c.connectors),...strings(c.integrations),...strings(c.connector)]))}};
 }
 function parseCsvList(raw: string): string[] {
@@ -542,11 +552,10 @@ function WorkspacePolicies() {
       delete condition.connectors;
       delete condition.deviceIds;
       for(const field of ['filePatterns','commandPatterns','sensitiveTypes','eventTypes','tools'] as const){
-        const prior=field==='tools'?[...strings(condition.tools),...strings(condition.toolNames)]:strings(condition[field]);
-        if(draft[field]===prior.join(', '))continue;
+        if(draft[field]===conditionText(condition,field))continue;
         const items=parseCsvList(draft[field]);
-        if(field==='tools'){delete condition.tools;delete condition.toolNames;if(items.length)condition.toolNames=items;}
-        else if(items.length)condition[field]=items;else delete condition[field];
+        for (const key of conditionKeys[field]) delete condition[key];
+        if(items.length)condition[conditionKeys[field][0]]=items;
       }
       if(draft.scope.connectors.length)condition.connectors=draft.scope.connectors;
       if(draft.scope.deviceIds.length)condition.deviceIds=draft.scope.deviceIds;

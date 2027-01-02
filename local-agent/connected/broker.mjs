@@ -50,6 +50,7 @@ async function handle(socket, current) {
     if (!Object.hasOwn(catalog, id) || !catalog[id].file || !owned(id)) throw Error();
     try {
       if (id === 'codex' && detect(id).state !== 'detected') throw Error();
+      if(id==='antigravity'&&!post&&data?.toolCall?.name==='read_file')socket.setTimeout(47000);
       const result = await send(id, data, current.auth, post === true);
       if (session !== current) throw Error();
       if (!probe) activity.set(id, { lastEvent: new Date().toISOString(), state: 'monitoring' });

@@ -110,6 +110,7 @@ function screens(file, name, pages) {
   switch (file) {
     case 'ProtectionSettings': return [...pages].filter(([,src]) => /<ProtectionSettings\b/.test(src)).map(([page]) => page.slice(0,-4));
     case 'Presence': return [...pages].filter(([,src]) => /<Presence\b/.test(src)).map(([page]) => page.slice(0,-4));
+    case 'ResetPassword': return [...pages].filter(([,src]) => /<ResetPassword\b/.test(src)).map(([page]) => page.slice(0,-4));
     case 'RecentActivity': return ['Dashboard'];
     case 'AuthContext': return ({'auth.login':['Login'], 'auth.register':['Register'], 'auth.logout':['AppShell','PhoneSession']})[name] ?? ['Session'];
     case 'WorkspaceContext': return name === 'workspaces.create' ? ['AppShell'] : ['Workspace selector'];

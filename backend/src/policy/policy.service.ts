@@ -513,6 +513,7 @@ export class PolicyService {
     const integrations = [
       ...toNormalizedStringList(cond.integrations),
       ...toNormalizedStringList(cond.connectors),
+      ...toNormalizedStringList(cond.connector),
     ];
     const targetIntegration = input.integration ?? input.connector ?? '';
     return Boolean(

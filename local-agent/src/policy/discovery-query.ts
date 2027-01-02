@@ -5,7 +5,7 @@ export class DiscoveryError extends Error {
 function reject():never { throw new DiscoveryError('command'); }
 type Pattern={value:string;ignoreCase:boolean};
 export type Query={kind:'pwd'|'ls'|'find';roots:string[];glob:boolean;depth:number;min:number;
-  names:Pattern[];omit:Pattern[];limit:number};
+  entry?:'d'|'f';names:Pattern[];omit:Pattern[];limit:number};
 
 function tokens(line:string){
   if(!line.trim() || line.length>2048 || /[\x00-\x08\x0a-\x1f\x7f]/.test(line)) reject();
@@ -28,7 +28,7 @@ function tokens(line:string){
   return result;
 }
 
-function parseStage(args:string[]):Query {
+function parseStage(args:string[],computer:boolean):Query {
   const kind=args.shift();
   if(kind!=='ls'&&kind!=='find'&&kind!=='pwd')reject();
   const query:Query={kind,roots:[],glob:false,depth:1,min:1,names:[],omit:[],limit:256};
@@ -76,7 +76,7 @@ function parseStage(args:string[]):Query {
     const op=args.shift()!;
     if(op==='-maxdepth'||op==='-mindepth'){
       const n=args.shift();
-      if(!n||!/^[0-5]$/.test(n))throw new DiscoveryError('depth');
+      if(!n||!(computer?/^[0-8]$/:/^[0-5]$/).test(n))throw new DiscoveryError('depth');
       if(op==='-maxdepth'){
         if(depth||n==='0')throw new DiscoveryError('depth');
         query.depth=Number(n);depth=true;
@@ -84,7 +84,11 @@ function parseStage(args:string[]):Query {
         if(min)reject();
         query.min=Number(n);min=true;
       }
-    }else if(op==='-type'&&!dirs&&args.shift()==='d')dirs=true;
+    }else if(op==='-type'&&!dirs){
+      const type=args.shift();
+      if(type!=='d'&&!(computer&&type==='f'))reject();
+      query.entry=type;dirs=true;
+    }
     else if(op==='-print'&&!args.length)break;
     else if(op==='-not'||op==='!')query.omit.push(pattern(true));
     else if(op==='-a'||op==='-and'){
@@ -100,19 +104,20 @@ function parseStage(args:string[]):Query {
       if(group&&args.shift()!=='\\)')reject();
     }
   }
+  if(!depth&&computer){query.depth=8;depth=true;}
   if(!depth||query.min>query.depth)throw new DiscoveryError('depth');
   if(!dirs&&!query.names.length)reject();
   return query;
 }
 
-export function parseDiscovery(line:string){
+export function parseDiscovery(line:string,computer=false){
   const words=tokens(line);
   const split=words.findIndex(v=>v===';'||v==='&&');
-  if(split===-1)return [parseStage(words)];
-  const left=parseStage(words.slice(0,split));
+  if(split===-1)return [parseStage(words,computer)];
+  const left=parseStage(words.slice(0,split),computer);
   const right=words.slice(split+1);
   if(words[split]===';'&&right.slice(0,3).join(' ')==='echo --- ;')right.splice(0,3);
-  const other=parseStage(right);
+  const other=parseStage(right,computer);
   if(![left,other].some(q=>q.kind==='ls')||![left,other].some(q=>q.kind==='find'))reject();
   // Prioritize matches before adding the companion listing.
   return left.kind==='find'?[left,other]:[other,left];

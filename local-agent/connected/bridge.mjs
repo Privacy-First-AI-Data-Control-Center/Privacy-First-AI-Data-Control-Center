@@ -12,7 +12,7 @@ try {
   data = JSON.parse(await bounded(process.stdin));
   const { name, key } = JSON.parse(readFileSync(join(state, 'hook-session.json'), 'utf8'));
   if (![name, key].every((value) => /^[a-f0-9]{64}$/.test(value))) throw Error();
-  socket = connect({ path: pipe(name), signal: AbortSignal.timeout(6000) });
+  socket = connect({ path: pipe(name), signal: AbortSignal.timeout(id==='antigravity' && phase===undefined && data?.toolCall?.name==='read_file' ? 48000 : 6000) });
   socket.on('error', () => {});
   const nonce = random();
   socket.write(nonce);

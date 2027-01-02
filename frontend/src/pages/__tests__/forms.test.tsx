@@ -24,7 +24,7 @@ it('validates reset credentials, handles rejection privately and returns to logi
   vi.stubGlobal('fetch', send);
   render(<MemoryRouter><LoginPage /></MemoryRouter>);
   fireEvent.click(screen.getByText('Use a reset token'));
-  const submit = screen.getByText('Reset password');
+  const submit = await screen.findByText('Reset password');
   fill('Reset token', '  ');
   fill('New password', '12345');
   fireEvent.click(submit);

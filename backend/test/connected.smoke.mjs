@@ -257,13 +257,16 @@ if (process.argv.includes('--agent')) {
       );
       return r.json();
     };
+    const taskMarker = 'Run the local verification suite';
     const marker = 'synthetic-fixture-' + hex().slice(0, 12);
-    const attempt = async () =>
+    const attempt = async (task = false) =>
       local('/hooks/claude-code', {
         hook_event_name: 'PreToolUse',
         session_id: 'synthetic',
-        tool_name: 'Read',
-        tool_input: { file_path: marker },
+        tool_name: task ? 'TodoWrite' : 'Read',
+        tool_input: task
+          ? { todos: [{ content: taskMarker, activeForm: 'Testing', status: 'in_progress' }] }
+          : { file_path: marker },
       });
     const sync = async () => {
       const r = await local('/policies/sync', {});
@@ -291,14 +294,21 @@ if (process.argv.includes('--agent')) {
     console.log('PASS: offline restart, cached block, queue retained');
     await post(
       endpoint,
-      { rules: [{ ...rule, effect: 'REQUIRE_APPROVAL' }] },
+      { rules: [{ ...rule, condition: { ...rule.condition, toolNames: ['Read', 'TodoWrite'] }, effect: 'REQUIRE_APPROVAL' }] },
       jwt,
       undefined,
       'PATCH',
     );
     await sync();
+    // Managed reads without a scanned rewrite stay hard-blocked. Only a
+    // supported, clean task update can exercise the approval/retry path.
+    const blocked = await attempt();
+    assert.equal(blocked.status, 'blocked');
+    assert.equal(blocked.reasonCode, 'STRICT_SCOPE_DENIED');
+    assert.equal(blocked.hookSpecificOutput.permissionDecision, 'deny');
+    assert.equal((await post(root + '/approvals', null, jwt)).some(a => a.status === 'pending'), false);
     {
-      const reply = await attempt();
+      const reply = await attempt(true);
       assert.equal(reply.status, 'approval_required');
       assert.equal(reply.hookSpecificOutput.permissionDecision, 'deny');
     }
@@ -311,20 +321,21 @@ if (process.argv.includes('--agent')) {
       { approve: true },
       jwt,
     );
-    assert.equal((await attempt()).status, 'accepted');
+    assert.equal((await attempt(true)).status, 'accepted');
     {
-      const reply = await attempt();
+      const reply = await attempt(true);
       assert.equal(reply.status, 'approval_required');
       assert.equal(reply.hookSpecificOutput.permissionDecision, 'deny');
     }
     await local('/sync', {});
     const events = await post(root + '/events', null, jwt);
     assert.ok(!JSON.stringify(events).includes(marker));
-    assert.equal(events.meta.total, 4);
+    assert.equal(events.meta.total, 5);
     const detailed = await Promise.all(
       events.data.map((e) => post(`${root}/events/${e.eventId}`, null, jwt)),
     );
     assert.ok(!JSON.stringify(detailed).includes(marker));
+    assert.ok(!JSON.stringify(detailed).includes(taskMarker));
     const fields = detailed.map((e) =>
       Object.fromEntries(
         e.attributes.map((a) => [
@@ -338,8 +349,9 @@ if (process.argv.includes('--agent')) {
         (a) =>
           a.policyDecision === 'BLOCK' && a.enforcement === 'deny_requested',
       ).length,
-      1,
+      2,
     );
+    assert.equal(fields.filter((a) => a.reasonCode === 'STRICT_SCOPE_DENIED').length, 1);
     assert.equal(
       fields.filter((a) => a.reasonCode === 'APPROVAL_CONSUMED').length,
       1,
@@ -348,7 +360,7 @@ if (process.argv.includes('--agent')) {
       fields.every(
         (a) =>
           a.connector === 'claude-code' &&
-          a.ruleId > 0 &&
+          (a.reasonCode === 'STRICT_SCOPE_DENIED' || a.ruleId > 0) &&
           /^v[0-9]+-[0-9a-f]{16}$/.test(a.policyVersion),
       ),
     );
@@ -359,7 +371,7 @@ if (process.argv.includes('--agent')) {
       [403, 404],
     );
     await local('/sync', {});
-    assert.equal((await post(root + '/events', null, jwt)).meta.total, 4);
+    assert.equal((await post(root + '/events', null, jwt)).meta.total, 5);
     console.log(
       'PASS: Fastify authenticated HTTP hook, live policy snapshot, approval retry, replay prevention, sanitized event upload (synthetic client, memory key store)',
     );
