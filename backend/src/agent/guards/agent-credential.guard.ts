@@ -61,16 +61,18 @@ export class AgentCredentialGuard implements CanActivate {
 
     const rawToken = extractBearerToken(request.headers ?? {});
     if (!rawToken) {
-      throw new UnauthorizedException('Missing or malformed agent credential token');
+      throw new UnauthorizedException(
+        'Missing or malformed agent credential token',
+      );
     }
 
     const tokenHash = hashAgentSecret(rawToken);
     const credential = await this.credentialRepo.findOne({
       where: { tokenHash },
       relations: {
-        device: true,
+        device: { workspace: true },
         workspace: true,
-        agentInstallation: true,
+        agentInstallation: { device: true },
       },
     });
 
@@ -88,20 +90,26 @@ export class AgentCredentialGuard implements CanActivate {
 
     if (
       !credential.device ||
-      credential.device.deviceStatus === DeviceStatus.REVOKED
+      credential.device.deviceStatus !== DeviceStatus.ACTIVE
     ) {
       throw new UnauthorizedException('Bound device is revoked or inactive');
     }
 
     if (
       !credential.agentInstallation ||
-      credential.agentInstallation.agentStatus === AgentStatus.REVOKED
+      credential.agentInstallation.agentStatus !== AgentStatus.ACTIVE
     ) {
       throw new UnauthorizedException('Bound agent installation is revoked');
     }
 
-    if (!credential.workspace) {
-      throw new UnauthorizedException('Agent credential has no bound workspace');
+    if (
+      !credential.workspace ||
+      credential.device.workspace?.id !== credential.workspace.id ||
+      credential.agentInstallation.device?.id !== credential.device.id
+    ) {
+      throw new UnauthorizedException(
+        'Agent credential has no bound workspace',
+      );
     }
 
     // If caller sends x-agent-device-id header, ensure it matches the bound device
@@ -114,7 +122,9 @@ export class AgentCredentialGuard implements CanActivate {
       const matchesNumericId = trimmed === String(credential.device.id);
       const matchesName = trimmed === credential.device.deviceName;
       if (!matchesNumericId && !matchesName) {
-        throw new ForbiddenException('Device header does not match authenticated credential');
+        throw new ForbiddenException(
+          'Device header does not match authenticated credential',
+        );
       }
     }
 

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useState, type FormEvent } from 'react';
+import { EmailActions } from '../components/AccountActions';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import {
   CheckCircle2,
@@ -225,6 +226,7 @@ export function LoginPage({pairing=false}:{pairing?:boolean}={}) {
                 {submitting ? 'Authenticating…' : 'Sign In'}
               </button>
             </form>
+            <EmailActions />
             <button disabled={submitting} className="w-full py-3 text-sm font-semibold text-indigo-700" onClick={() => {
               setError(null);
               setPassword('');

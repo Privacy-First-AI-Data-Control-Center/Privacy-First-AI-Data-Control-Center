@@ -1,4 +1,4 @@
-import {ControlAuditInterceptor} from '../common/interceptors/control-audit.interceptor.js';
+import { ControlAuditInterceptor } from '../common/interceptors/control-audit.interceptor.js';
 import {
   UseInterceptors,
   Body,
@@ -26,7 +26,10 @@ import { Role } from '../user/enum/role.js';
 import { AgentInstallations } from '../agent/entity/agent-installations.js';
 
 @ApiTags('Workspace Devices (Member 1)')
-@Controller(['workspaces/:workspaceId/devices', 'workspaces/:workspaceId/device'])
+@Controller([
+  'workspaces/:workspaceId/devices',
+  'workspaces/:workspaceId/device',
+])
 @UseInterceptors(ControlAuditInterceptor)
 @UseGuards(JwtGuard, WorkspaceRoleGuard)
 export class DeviceController {
@@ -45,14 +48,16 @@ export class DeviceController {
 
   @ApiOperation({ summary: 'List enrolled devices in the workspace' })
   @Get()
-  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
-  async getAllDevices(@Param('workspaceId') workspaceId: string): Promise<Devices[]> {
+  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER)
+  async getAllDevices(
+    @Param('workspaceId') workspaceId: string,
+  ): Promise<Devices[]> {
     return await this.deviceService.getAllDevices(workspaceId);
   }
 
   @ApiOperation({ summary: "View an enrolled device's details" })
   @Get('/:deviceId')
-  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
+  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER)
   async getDeviceDetails(
     @Param('workspaceId') workspaceId: string,
     @Param('deviceId') deviceId: string,
@@ -68,11 +73,21 @@ export class DeviceController {
     @Param('deviceId') deviceId: string,
     @Body() updateDeviceDto: UpdateDeviceDto,
   ): Promise<string> {
-    return await this.deviceService.updateDeviceInfo(workspaceId, deviceId, updateDeviceDto);
+    return await this.deviceService.updateDeviceInfo(
+      workspaceId,
+      deviceId,
+      updateDeviceDto,
+    );
   }
 
-  @ApiOperation({ summary: 'Issue a one-time short-lived enrollment code for a workspace device' })
-  @ApiResponse({ status: 201, description: 'One-time enrollment code generated' })
+  @ApiOperation({
+    summary:
+      'Issue a one-time short-lived enrollment code for a workspace device',
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'One-time enrollment code generated',
+  })
   @Post('/:deviceId/enrollment-code')
   @WorkspaceRoles(Role.OWNER, Role.ADMIN)
   async issueEnrollmentCode(
@@ -80,11 +95,18 @@ export class DeviceController {
     @Param('deviceId', ParseIntPipe) deviceId: number,
     @Req() req: { user?: { id?: number } },
   ) {
-    return this.deviceService.issueEnrollmentCode(workspaceId, deviceId, req.user?.id);
+    return this.deviceService.issueEnrollmentCode(
+      workspaceId,
+      deviceId,
+      req.user?.id,
+    );
   }
 
   @ApiOperation({ summary: 'Revoke a device agent credentials' })
-  @ApiResponse({ status: 200, description: 'Device credentials revoked successfully' })
+  @ApiResponse({
+    status: 200,
+    description: 'Device credentials revoked successfully',
+  })
   @ApiResponse({ status: 404, description: 'Device not found in workspace' })
   @Post('/:deviceId/revoke')
   @WorkspaceRoles(Role.OWNER, Role.ADMIN)
@@ -98,7 +120,7 @@ export class DeviceController {
 
   @ApiOperation({ summary: 'View device and monitoring-agent status' })
   @Get('/:deviceId/status')
-  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
+  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER)
   async getDeviceStatus(
     @Param('workspaceId') workspaceId: string,
     @Param('deviceId') deviceId: string,
@@ -108,7 +130,7 @@ export class DeviceController {
 
   @ApiOperation({ summary: 'List software-agent installations for a device' })
   @Get('/:deviceId/installations')
-  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
+  @WorkspaceRoles(Role.OWNER, Role.ADMIN)
   async getAgentList(
     @Param('workspaceId') workspaceId: string,
     @Param('deviceId') deviceId: string,

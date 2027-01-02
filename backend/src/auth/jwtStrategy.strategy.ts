@@ -15,25 +15,13 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       secretOrKey: resolveJwtSecret(configService),
       ignoreExpiration: false,
-      passReqToCallback: true,
+      algorithms: ['HS256'],
     });
   }
 
-  async validate(req: any, payload: any): Promise<any> {
-    if (payload?.tokenType === 'refresh' || payload?.type === 'password-reset') {
+  async validate(payload: { id: number; sid: string; tokenType: string }) {
+    if (payload.tokenType !== 'access')
       throw new UnauthorizedException('Invalid access token type');
-    }
-
-    const rawToken = req.headers?.authorization?.replace(/^Bearer\s+/i, '');
-    if (rawToken && this.authService.isTokenBlacklisted(rawToken, payload.id, payload.iat)) {
-      throw new UnauthorizedException('Token has been revoked or session ended');
-    }
-
-    return {
-      id: payload.id,
-      username: payload.username,
-      email: payload.email,
-      role: payload.role,
-    };
+    return this.authService.sessionUser(payload.id, payload.sid);
   }
 }

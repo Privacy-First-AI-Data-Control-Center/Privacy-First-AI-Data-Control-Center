@@ -575,14 +575,14 @@ describe('Operations & Monitoring Pages', () => {
         </MemoryRouter>,
       );
 
-      expect(await screen.findByText('Synth Dev Laptop')).toBeInTheDocument();
+      expect(mockApiClient.devices.list).not.toHaveBeenCalled();
+      expect(screen.queryByText('Synth Dev Laptop')).not.toBeInTheDocument();
       expect(screen.getByRole('note')).toHaveTextContent(/read-only VIEWER/i);
       expect(screen.queryByRole('button', { name: /Enroll Device/i })).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /Issue Code/i })).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /^Revoke$/i })).not.toBeInTheDocument();
 
-      // Read-only inspection remains available
-      expect(screen.getAllByRole('button', { name: /Installations/i }).length).toBe(2);
+      expect(screen.queryByRole('button', { name: /Installations/i })).not.toBeInTheDocument();
     });
   });
 

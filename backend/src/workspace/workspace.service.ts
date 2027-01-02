@@ -1,4 +1,8 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Workspaces } from './entity/workspaces.js';
@@ -14,37 +18,45 @@ export type WorkspaceWithRole = Workspaces & { myRole: Role };
 export class WorkspaceService {
   constructor(
     @InjectRepository(Workspaces) private workspaceRepo: Repository<Workspaces>,
-    @InjectRepository(WorkspaceMembers) private memberRepo: Repository<WorkspaceMembers>,
+    @InjectRepository(WorkspaceMembers)
+    private memberRepo: Repository<WorkspaceMembers>,
   ) {}
 
-  async createWorkspace(createWorkspaceDto: CreateWorkspaceDto): Promise<WorkspaceWithRole> {
+  async createWorkspace(
+    createWorkspaceDto: CreateWorkspaceDto,
+  ): Promise<WorkspaceWithRole> {
     if (!createWorkspaceDto.ownerUserId) {
       throw new BadRequestException('Workspace owner is required');
     }
 
-    try {
-      const entity = this.workspaceRepo.create({
+    return this.workspaceRepo.manager.transaction(async (manager) => {
+      const workspaceRepo = manager.getRepository(Workspaces);
+      const memberRepo = manager.getRepository(WorkspaceMembers);
+      const [owner] = await manager.query(
+        'SELECT id FROM users WHERE id=$1 AND "deletedAt" IS NULL FOR UPDATE',
+        [createWorkspaceDto.ownerUserId],
+      );
+      if (!owner) throw new NotFoundException('Owner not found');
+      const entity = workspaceRepo.create({
         name: createWorkspaceDto.name,
         workspaceType: createWorkspaceDto.workspaceType,
         workspaceStatus: createWorkspaceDto.workspaceStatus,
         ownerUser: { id: createWorkspaceDto.ownerUserId } as Users,
       });
-      const workspace = await this.workspaceRepo.save(entity);
+      const workspace = await workspaceRepo.save(entity);
 
-      const ownerMembership = this.memberRepo.create({
+      const ownerMembership = memberRepo.create({
         workspace: { id: workspace.id } as Workspaces,
         user: { id: createWorkspaceDto.ownerUserId } as Users,
         role: Role.OWNER,
       });
-      await this.memberRepo.save(ownerMembership);
+      await memberRepo.save(ownerMembership);
 
       return {
         ...workspace,
         myRole: Role.OWNER,
       };
-    } catch {
-      throw new BadRequestException('Failed to create workspace');
-    }
+    });
   }
 
   async getWorkspaceById(id: string | number): Promise<Workspaces | null> {
@@ -93,7 +105,9 @@ export class WorkspaceService {
     }
 
     // Never allow ownership reassignment through generic PATCH
-    const safeUpdate: Partial<Pick<Workspaces, 'name' | 'workspaceType' | 'workspaceStatus'>> = {};
+    const safeUpdate: Partial<
+      Pick<Workspaces, 'name' | 'workspaceType' | 'workspaceStatus'>
+    > = {};
     if (updateWorkspaceDto.name !== undefined) {
       safeUpdate.name = updateWorkspaceDto.name;
     }
@@ -108,11 +122,12 @@ export class WorkspaceService {
       throw new BadRequestException('No updatable workspace fields provided');
     }
 
-    const res = (await this.workspaceRepo.update({ id: numericId }, safeUpdate)).affected;
+    const res = (await this.workspaceRepo.update({ id: numericId }, safeUpdate))
+      .affected;
     if (res != null && res > 0) {
       return 'updated successfully';
     }
-    return 'Failed to update';
+    throw new NotFoundException('Workspace not found');
   }
 
   async getMyWorkpaces(userId: string | number): Promise<WorkspaceWithRole[]> {
@@ -124,7 +139,12 @@ export class WorkspaceService {
     const ownedWorkspaces = await this.workspaceRepo
       .createQueryBuilder('workspace')
       .leftJoin('workspace.ownerUser', 'ownerUser')
-      .addSelect(['ownerUser.id', 'ownerUser.username', 'ownerUser.displayName', 'ownerUser.email'])
+      .addSelect([
+        'ownerUser.id',
+        'ownerUser.username',
+        'ownerUser.displayName',
+        'ownerUser.email',
+      ])
       .where('ownerUser.id = :userId', { userId: numericUserId })
       .getMany();
 
@@ -132,7 +152,12 @@ export class WorkspaceService {
       .createQueryBuilder('member')
       .innerJoinAndSelect('member.workspace', 'workspace')
       .leftJoin('workspace.ownerUser', 'ownerUser')
-      .addSelect(['ownerUser.id', 'ownerUser.username', 'ownerUser.displayName', 'ownerUser.email'])
+      .addSelect([
+        'ownerUser.id',
+        'ownerUser.username',
+        'ownerUser.displayName',
+        'ownerUser.email',
+      ])
       .innerJoin('member.user', 'memberUser')
       .where('memberUser.id = :userId', { userId: numericUserId })
       .getMany();

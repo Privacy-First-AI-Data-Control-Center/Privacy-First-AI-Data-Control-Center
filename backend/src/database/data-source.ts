@@ -1,3 +1,5 @@
+import { Invitations1900000000005 } from './migrations/1900000000005-Invitations.js';
+import { Identity1900000000004 } from './migrations/1900000000004-Identity.js';
 import { Protection1900000000003 } from './migrations/1900000000003-Protection.js';
 import { Baseline1700000000000 } from './migrations/1700000000000-Baseline.js';
 import { Pairing1900000000001 } from './migrations/1900000000001-Pairing.js';
@@ -24,5 +26,7 @@ export const AppDataSource = new DataSource({
     Pairing1900000000001,
     Control1900000000002,
     Protection1900000000003,
+    Identity1900000000004,
+    Invitations1900000000005,
   ],
 });

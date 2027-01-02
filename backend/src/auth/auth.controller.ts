@@ -1,6 +1,9 @@
 import {
   Body,
   Controller,
+  Delete,
+  Param,
+  ParseUUIDPipe,
   Get,
   HttpCode,
   HttpStatus,
@@ -8,6 +11,7 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
+import { EmailRequestDto, VerificationDto } from './dto/account.dto.js';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import {
   AuthService,
@@ -38,7 +42,9 @@ export class AuthController {
   @ApiOperation({ summary: 'Create a new user account' })
   @ApiResponse({ status: 201, description: 'User registered successfully' })
   @Post('register')
-  async registration(@Body() registerDto: RegisterDto): Promise<AuthRegisterResponse> {
+  async registration(
+    @Body() registerDto: RegisterDto,
+  ): Promise<AuthRegisterResponse> {
     return await this.authService.registration(registerDto);
   }
 
@@ -56,10 +62,7 @@ export class AuthController {
   @ApiResponse({ status: 401, description: 'Invalid or expired refresh token' })
   @HttpCode(HttpStatus.OK)
   @Post('refresh')
-  async refresh(
-    @Body() refreshTokenDto: RefreshTokenDto,
-    @Req() req: any,
-  ) {
+  async refresh(@Body() refreshTokenDto: RefreshTokenDto, @Req() req: any) {
     const token =
       refreshTokenDto?.refreshToken ||
       req.headers?.authorization?.replace(/^Bearer\s+/i, '');
@@ -74,19 +77,20 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @Post('logout')
   async logout(@Req() req: any) {
-    const rawToken = req.headers?.authorization?.replace(/^Bearer\s+/i, '');
-    return await this.authService.logout(req.user?.id, rawToken);
+    return await this.authService.logout(req.user.id, req.user.sid);
   }
 
   @ApiOperation({ summary: 'End all sessions belonging to the current user' })
-  @ApiResponse({ status: 200, description: 'All active sessions terminated successfully' })
+  @ApiResponse({
+    status: 200,
+    description: 'All active sessions terminated successfully',
+  })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @UseGuards(JwtGuard)
   @HttpCode(HttpStatus.OK)
   @Post('logout-all')
   async logoutAll(@Req() req: any) {
-    const rawToken = req.headers?.authorization?.replace(/^Bearer\s+/i, '');
-    return await this.authService.logoutAll(req.user?.id, rawToken);
+    return await this.authService.logoutAll(req.user.id);
   }
 
   @ApiOperation({ summary: 'Set a new password using a valid reset token' })
@@ -97,5 +101,43 @@ export class AuthController {
   @Post('reset-password')
   async resetPassword(@Body() resetPasswordDto: ResetPasswordDto) {
     return await this.authService.resetPassword(resetPasswordDto);
+  }
+
+  @ApiOperation({ summary: 'Request a one-time password reset email' })
+  @Post('forgot-password')
+  @HttpCode(202)
+  forgot(@Body() dto: EmailRequestDto) {
+    return this.authService.requestToken(dto.email, 'reset');
+  }
+
+  @ApiOperation({ summary: 'Request a new email verification token' })
+  @Post('resend-verification')
+  @HttpCode(202)
+  resend(@Body() dto: EmailRequestDto) {
+    return this.authService.requestToken(dto.email, 'verify');
+  }
+
+  @ApiOperation({ summary: 'Verify an email with its single-use token' })
+  @Post('verify-email')
+  @HttpCode(200)
+  verify(@Body() dto: VerificationDto) {
+    return this.authService.verifyEmail(dto.token);
+  }
+
+  @ApiOperation({ summary: 'List your active sessions' })
+  @Get('sessions')
+  @UseGuards(JwtGuard)
+  sessions(@Req() req: { user: { id: number; sid: string } }) {
+    return this.authService.sessions(req.user.id, req.user.sid);
+  }
+
+  @ApiOperation({ summary: 'Revoke one of your sessions' })
+  @Delete('sessions/:sessionId')
+  @UseGuards(JwtGuard)
+  revoke(
+    @Req() req: { user: { id: number } },
+    @Param('sessionId', ParseUUIDPipe) sid: string,
+  ) {
+    return this.authService.logout(req.user.id, sid);
   }
 }

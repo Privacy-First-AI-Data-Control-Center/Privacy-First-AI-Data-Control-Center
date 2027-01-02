@@ -16,7 +16,7 @@ test('registered Nest paths include both device prefixes and inherited roles', (
 
 test('links real invocations, not wrappers, literals, tests or similarly named routes', () => {
   const rows = map.inventory?.() ?? [];
-  assert.equal(rows.length, 166);
+  assert.equal(rows.length, 190);
   const row = key => rows.find(r => r.key === key);
   const screens = key => [...new Set(row(key).calls.map(c => c.screen))].sort();
   assert.deepEqual(screens('GET /workspaces/:workspaceId/devices'), ['Devices','Integrations','Policies','Simulator']);
@@ -56,7 +56,7 @@ test('separates agent workflows, aliases, missing calls, fallback and unused wra
   assert.equal(status('GET /workspaces/:workspaceId/search'), 'mapped');
   assert.equal(status('GET /workspaces/:workspaceId/presence'), 'mapped');
   assert.equal(status('GET /workspaces/:workspaceId/device'), 'alias');
-  assert.equal(rows.filter(r => r.status === 'alias').length, 8);
+  assert.equal(rows.filter(r => r.status === 'alias').length, 22);
   assert.equal(rows.find(r => r.key.endsWith('/pairing/:reference/decision')).access, 'OWNER ADMIN (service)');
   assert.deepEqual(rows.find(r => r.key.endsWith('/devices')).calls.filter(c => c.file === 'Presence').map(c => c.screen).sort(), ['Integrations','Policies']);
 });
@@ -64,14 +64,14 @@ test('separates agent workflows, aliases, missing calls, fallback and unused wra
 test('reproducible linked course report lists every path exactly once and identifies gaps', () => {
   const report = map.render?.() ?? '';
   assert.match(report, /0 unmatched business routes/);
-  assert.match(report, /139 mapped/);
+  assert.match(report, /149 mapped/);
   assert.match(report, /1 partial/);
   assert.match(report, /0 missing/);
   assert.match(report, /17 machine-only/);
   assert.match(report, /\[Simulator\]\(\.\.\/frontend\/src\/(pages|screens)\/SimulatorPage.tsx#L\d+\).*Test policy version/);
   assert.match(report, /remote-approval.ts#L\d+/);
   const rows = report.split('\n').filter(s => s.startsWith('| `'));
-  assert.equal(rows.length, 166);
+  assert.equal(rows.length, 190);
   for (const {key} of map.routes()) assert.equal(rows.filter(s => s.startsWith('| `'+key+'`')).length, 1, key);
   const cache = new Map();
   for (const [,file,line] of report.matchAll(/\(\.\.\/([\w./-]+)#L(\d+)\)/g)) {

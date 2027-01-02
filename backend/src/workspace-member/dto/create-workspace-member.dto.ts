@@ -1,18 +1,30 @@
-import { IsEnum, IsNotEmpty, IsNumber, IsOptional, IsPositive, Min } from "class-validator";
-import { Role } from "../../user/enum/role.js";
+import {
+  IsEnum,
+  NotEquals,
+  Max,
+  IsNotEmpty,
+  IsInt,
+  IsOptional,
+  IsPositive,
+  Min,
+} from 'class-validator';
+import { Role } from '../../user/enum/role.js';
 
-export class CreateWorkspaceMemberDto{
-    @IsOptional()
-    @IsNumber()
-    @IsPositive()
-    @Min(1)
-    workspaceId: number;
-    @IsNotEmpty()
-    @IsNumber()
-    @IsPositive()
-    @Min(1)
-    userId: number;
-    @IsNotEmpty()
-    @IsEnum(Role)
-    role: Role;
+export class CreateWorkspaceMemberDto {
+  @IsOptional()
+  @IsInt()
+  @IsPositive()
+  @Min(1)
+  @Max(2147483647)
+  workspaceId: number;
+  @IsNotEmpty()
+  @IsInt()
+  @IsPositive()
+  @Min(1)
+  @Max(2147483647)
+  userId: number;
+  @IsNotEmpty()
+  @IsEnum(Role)
+  @NotEquals(Role.OWNER)
+  role: Role;
 }

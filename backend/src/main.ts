@@ -1,7 +1,8 @@
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module.js';
 import { ValidationPipe } from '@nestjs/common';
-import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { createOpenApi } from './common/openapi.js';
+import { SwaggerModule } from '@nestjs/swagger';
 import { resolveListenHost } from './common/listen-host.util.js';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter.js';
 import { ResponseInterceptor } from './common/interceptors/response.interceptor.js';
@@ -41,23 +42,17 @@ async function bootstrap() {
   app.setGlobalPrefix('api/v1');
   app.useGlobalFilters(new AllExceptionsFilter());
   app.useGlobalInterceptors(new ResponseInterceptor());
-  app.useGlobalPipes(new ValidationPipe({
-    transform: true,
-    whitelist: true,
-    forbidNonWhitelisted: true
-  }))
+  app.useGlobalPipes(
+    new ValidationPipe({
+      transform: true,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+    }),
+  );
 
-  const config = new DocumentBuilder()
-  .setTitle('Privacy-First AI Data Control Center')
-  .setDescription('API documentation')
-  .setVersion('1.0')
-  .addBearerAuth()
-  .addSecurityRequirements('bearer')
-  .build();
-  
-    const doc= SwaggerModule.createDocument(app,config);
-    SwaggerModule.setup('api',app,doc);
-    app.getHttpAdapter().get('/', (req, res) => res.redirect('/api'));
+  const doc = createOpenApi(app);
+  SwaggerModule.setup('api', app, doc);
+  app.getHttpAdapter().get('/', (req, res) => res.redirect('/api'));
 
   await app.listen(process.env.PORT ?? 3000, resolveListenHost(process.env));
 }

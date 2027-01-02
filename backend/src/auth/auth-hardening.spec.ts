@@ -1,4 +1,8 @@
-import { BadRequestException, UnauthorizedException, ValidationPipe } from '@nestjs/common';
+import {
+  BadRequestException,
+  UnauthorizedException,
+  ValidationPipe,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
@@ -14,23 +18,31 @@ import { AccountStatus } from '../user/enum/account-status.js';
 
 describe('Auth & User Security Hardening', () => {
   describe('resolveJwtSecret', () => {
-    const resolve = (env: Record<string, string>) => resolveJwtSecret(new ConfigService(env));
+    const resolve = (env: Record<string, string>) =>
+      resolveJwtSecret(new ConfigService(env));
     const strong = 'synthetic-test-jwt-secret-value-0123456789';
 
     it('returns configured JWT_SECRET when present', () => {
-      expect(resolve({ JWT_SECRET: strong, NODE_ENV: 'production' })).toBe(strong);
+      expect(resolve({ JWT_SECRET: strong, NODE_ENV: 'production' })).toBe(
+        strong,
+      );
     });
 
     it.each(['development', 'test', 'production', ''])(
       'refuses to start without JWT_SECRET when NODE_ENV is "%s"',
       (NODE_ENV) => {
         expect(() => resolve({ NODE_ENV })).toThrow(/JWT_SECRET/);
-        expect(() => resolve({ NODE_ENV, JWT_SECRET: '   ' })).toThrow(/JWT_SECRET/);
+        expect(() => resolve({ NODE_ENV, JWT_SECRET: '   ' })).toThrow(
+          /JWT_SECRET/,
+        );
       },
     );
 
     it.each([
-      ['the old default published in this repository', 'dev-local-jwt-secret-change-in-prod'],
+      [
+        'the old default published in this repository',
+        'dev-local-jwt-secret-change-in-prod',
+      ],
       ['the README placeholder', '<generate-a-strong-random-secret>'],
       ['a value under 32 characters', 'short-secret'],
     ])('rejects %s without printing it', (_label, JWT_SECRET) => {
@@ -50,7 +62,9 @@ describe('Auth & User Security Hardening', () => {
       expect(resolveListenHost({})).toBe('127.0.0.1');
       expect(resolveListenHost({ NODE_ENV: 'development' })).toBe('127.0.0.1');
       expect(resolveListenHost({ NODE_ENV: 'production' })).toBe('0.0.0.0');
-      expect(resolveListenHost({ NODE_ENV: 'production', HOST: '127.0.0.1' })).toBe('127.0.0.1');
+      expect(
+        resolveListenHost({ NODE_ENV: 'production', HOST: '127.0.0.1' }),
+      ).toBe('127.0.0.1');
       expect(resolveListenHost({ HOST: ' 0.0.0.0 ' })).toBe('0.0.0.0');
     });
   });
@@ -58,18 +72,29 @@ describe('Auth & User Security Hardening', () => {
   describe('AuthService', () => {
     const jwtService = new JwtService({ secret: 'synthetic-unit-test-secret' });
 
-    const makeAuthService = (userServiceOverrides: Record<string, unknown> = {}) => {
+    const makeAuthService = (
+      userServiceOverrides: Record<string, unknown> = {},
+    ) => {
       const userService = {
         getUserById: vi.fn(),
         createUser: vi.fn(),
         getProfile: vi.fn(),
         getSafeProfile: vi.fn(),
-        updatePasswordHash: vi.fn(),
-        recordLastLogin: vi.fn(async () => undefined),
         ...userServiceOverrides,
       };
+      const db = {
+        transaction: async (run: Function) =>
+          run({ query: async () => [{ id: 42 }] }),
+        query: vi.fn().mockResolvedValue([]),
+      };
       return {
-        authService: new AuthService(userService as never, jwtService),
+        db,
+        authService: new AuthService(
+          userService as never,
+          jwtService,
+          db as never,
+          { sendMail: vi.fn(async () => {}) } as never,
+        ),
         userService,
       };
     };
@@ -93,11 +118,17 @@ describe('Auth & User Security Hardening', () => {
       });
 
       await expect(
-        authService.login({ userId: 'ghost@example.test', password: 'SyntheticPass!123' }),
+        authService.login({
+          userId: 'ghost@example.test',
+          password: 'SyntheticPass!123',
+        }),
       ).rejects.toThrow(UnauthorizedException);
 
       await expect(
-        authService.login({ userId: 'alice@example.test', password: 'WrongPassword!999' }),
+        authService.login({
+          userId: 'alice@example.test',
+          password: 'WrongPassword!999',
+        }),
       ).rejects.toThrow(UnauthorizedException);
     });
 
@@ -130,7 +161,9 @@ describe('Auth & User Security Hardening', () => {
         role: Role.MEMBER,
         accountStatus: AccountStatus.ACTIVE,
       });
-      expect((result.user as Record<string, unknown>).passwordHash).toBeUndefined();
+      expect(
+        (result.user as Record<string, unknown>).passwordHash,
+      ).toBeUndefined();
     });
 
     it('registers user with password alias and defaults role to MEMBER', async () => {
@@ -203,7 +236,7 @@ describe('Auth & User Security Hardening', () => {
         role: Role.MEMBER,
         accountStatus: AccountStatus.ACTIVE,
       };
-      const { authService } = makeAuthService({
+      const { authService, db } = makeAuthService({
         getProfile: vi.fn(async () => mockUser),
       });
 
@@ -213,7 +246,9 @@ describe('Auth & User Security Hardening', () => {
         email: mockUser.email,
         role: mockUser.role,
       });
-      await expect(authService.refreshToken(accessToken)).rejects.toThrow(UnauthorizedException);
+      await expect(authService.refreshToken(accessToken)).rejects.toThrow(
+        UnauthorizedException,
+      );
 
       const refreshToken = jwtService.sign(
         {
@@ -222,16 +257,24 @@ describe('Auth & User Security Hardening', () => {
           email: mockUser.email,
           role: mockUser.role,
           tokenType: 'refresh',
+          sid: '00112233-4455-4677-8899-aabbccddeeff',
         },
         { expiresIn: '7d' },
       );
 
+      db.query
+        .mockResolvedValueOnce([mockUser])
+        .mockResolvedValueOnce([{ id: 1 }])
+        .mockResolvedValueOnce([mockUser])
+        .mockResolvedValueOnce([]);
       const rotated = await authService.refreshToken(refreshToken);
       expect(rotated.accessToken).toBeTruthy();
       expect(rotated.refreshToken).toBeTruthy();
 
       // Replaying the consumed refresh token must fail
-      await expect(authService.refreshToken(refreshToken)).rejects.toThrow(UnauthorizedException);
+      await expect(authService.refreshToken(refreshToken)).rejects.toThrow(
+        UnauthorizedException,
+      );
     });
   });
 

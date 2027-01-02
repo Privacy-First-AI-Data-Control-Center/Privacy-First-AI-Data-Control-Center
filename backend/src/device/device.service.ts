@@ -1,6 +1,11 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { positiveId } from '../common/positive-id.js';
 import { Devices } from './entity/devices.js';
 import { CreateDeviceDto } from './dto/create-device.dto.js';
 import { UpdateDeviceDto } from './dto/update-device.dto.js';
@@ -22,10 +27,13 @@ export class DeviceService {
     private workspaceService: WorkspaceService,
   ) {}
 
-  async enrollDevice(createDeviceDto: CreateDeviceDto): Promise<EnrollDeviceResponse> {
+  async enrollDevice(
+    createDeviceDto: CreateDeviceDto,
+  ): Promise<EnrollDeviceResponse> {
     try {
       const deviceInfo = this.deviceRepo.create({
         ...createDeviceDto,
+        deviceStatus: DeviceStatus.PENDING,
         workspace: { id: createDeviceDto.workspaceId },
       });
 
@@ -44,18 +52,21 @@ export class DeviceService {
     return await this.deviceRepo.find({
       where: {
         workspace: {
-          id: parseInt(workspaceId, 10),
+          id: positiveId(workspaceId),
         },
       },
     });
   }
 
-  async getDeviceDetails(workspaceId: string, deviceId: string): Promise<Devices> {
+  async getDeviceDetails(
+    workspaceId: string,
+    deviceId: string,
+  ): Promise<Devices> {
     const data = await this.deviceRepo.findOne({
       where: {
-        id: parseInt(deviceId, 10),
+        id: positiveId(deviceId),
         workspace: {
-          id: parseInt(workspaceId, 10),
+          id: positiveId(workspaceId),
         },
       },
     });
@@ -72,6 +83,8 @@ export class DeviceService {
     deviceId: string,
     updateDeviceDto: UpdateDeviceDto,
   ): Promise<string> {
+    if (!Object.keys(updateDeviceDto).length)
+      throw new BadRequestException('No device settings provided');
     const device = await this.getDeviceDetails(workspaceId, deviceId);
     const res = (
       await this.deviceRepo.update({ id: device.id }, updateDeviceDto)
@@ -79,15 +92,18 @@ export class DeviceService {
     if (res != null && res > 0) {
       return 'updated successfully';
     }
-    return 'Failed to update';
+    throw new NotFoundException('Device not found');
   }
 
-  async getDeviceStatus(workspaceId: string, deviceId: string): Promise<DeviceStatus> {
+  async getDeviceStatus(
+    workspaceId: string,
+    deviceId: string,
+  ): Promise<DeviceStatus> {
     const data = await this.deviceRepo.findOne({
       where: {
-        id: parseInt(deviceId, 10),
+        id: positiveId(deviceId),
         workspace: {
-          id: parseInt(workspaceId, 10),
+          id: positiveId(workspaceId),
         },
       },
       select: {
@@ -102,7 +118,10 @@ export class DeviceService {
     return data.deviceStatus;
   }
 
-  async getAgentList(workspaceId: string, deviceId: string): Promise<AgentInstallations[]> {
+  async getAgentList(
+    workspaceId: string,
+    deviceId: string,
+  ): Promise<AgentInstallations[]> {
     const workspace = await this.workspaceService.getWorkspaceById(workspaceId);
     if (!workspace) {
       throw new NotFoundException('Workspace not found');
@@ -112,32 +131,29 @@ export class DeviceService {
     return await this.agentService.getAgentList(deviceId);
   }
 
-  async issueEnrollmentCode(workspaceId: number, deviceId: number, createdByUserId?: number) {
-    return this.agentService.issueEnrollmentCode(workspaceId, deviceId, createdByUserId);
+  async issueEnrollmentCode(
+    workspaceId: number,
+    deviceId: number,
+    createdByUserId?: number,
+  ) {
+    return this.agentService.issueEnrollmentCode(
+      workspaceId,
+      deviceId,
+      createdByUserId,
+    );
   }
 
   async revokeDevice(workspaceId: string, deviceId: string): Promise<string> {
-    const device = await this.deviceRepo.findOne({
-      where: {
-        id: parseInt(deviceId, 10),
-        workspace: {
-          id: parseInt(workspaceId, 10),
-        },
-      },
-    });
-
-    if (!device) {
-      throw new NotFoundException(
-        `Device with id ${deviceId} not found in workspace ${workspaceId}`,
+    return this.deviceRepo.manager.transaction(async (manager) => {
+      const id = positiveId(deviceId);
+      const result = await manager.update(
+        Devices,
+        { id, workspace: { id: positiveId(workspaceId) } },
+        { deviceStatus: DeviceStatus.REVOKED, revokedAt: new Date() },
       );
-    }
-
-    device.deviceStatus = DeviceStatus.REVOKED;
-    device.revokedAt = new Date();
-    await this.deviceRepo.save(device);
-
-    await this.agentService.revokeDeviceAgents(parseInt(deviceId, 10));
-
-    return 'Device credentials revoked successfully';
+      if (!result.affected) throw new NotFoundException('Device not found');
+      await this.agentService.revokeDeviceAgents(id, manager);
+      return 'Device credentials revoked successfully';
+    });
   }
 }

@@ -1,4 +1,12 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { Role } from '../user/enum/role.js';
+import { positiveId } from '../common/positive-id.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { WorkspaceMembers } from './entity/workspace-members.js';
@@ -16,23 +24,32 @@ export class WorkspaceMemberService {
     private emailService: EmailService,
   ) {}
 
-  async addMember(createWorkspaceMemberDto: CreateWorkspaceMemberDto): Promise<string> {
+  async addMember(dto: CreateWorkspaceMemberDto): Promise<string> {
+    if (dto.role === Role.OWNER)
+      throw new ForbiddenException('Ownership cannot be granted here');
+    const [target] = await this.workspaceMembersRepo.query(
+      `
+      SELECT u.id,w."ownerUserId" FROM users u JOIN workspaces w ON w.id=$1
+      WHERE u.id=$2 AND u."deletedAt" IS NULL AND w."deletedAt" IS NULL`,
+      [dto.workspaceId, dto.userId],
+    );
+    if (!target) throw new NotFoundException('User or workspace not found');
+    if (target.ownerUserId === dto.userId)
+      throw new ConflictException('Owner already belongs to workspace');
     try {
-      const memberinfo = this.workspaceMembersRepo.create({
-        ...createWorkspaceMemberDto,
-        workspace: { id: createWorkspaceMemberDto.workspaceId },
-        user: { id: createWorkspaceMemberDto.userId },
-      });
-
-      const member = await this.workspaceMembersRepo.save(memberinfo);
-
-      if (member != null) {
-        void this.sendInvitaionMail(member.id);
-        return 'Member added successfully';
-      }
-      return 'failed to add member';
-    } catch {
-      throw new BadRequestException('Failed to add member');
+      const member = await this.workspaceMembersRepo.save(
+        this.workspaceMembersRepo.create({
+          role: dto.role,
+          workspace: { id: dto.workspaceId },
+          user: { id: dto.userId },
+        }),
+      );
+      void this.sendInvitaionMail(member.id);
+      return 'Member added successfully';
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505')
+        throw new ConflictException('Already a workspace member');
+      throw error;
     }
   }
 
@@ -40,7 +57,7 @@ export class WorkspaceMemberService {
     return await this.workspaceMembersRepo.find({
       where: {
         workspace: {
-          id: parseInt(workspaceId, 10),
+          id: positiveId(workspaceId),
         },
       },
       relations: {
@@ -60,47 +77,44 @@ export class WorkspaceMemberService {
     });
   }
 
-  async removeMember(workspaceId: string, memberId: string): Promise<string> {
-    const res = (
-      await this.workspaceMembersRepo.softDelete({
-        workspace: { id: parseInt(workspaceId, 10) },
-        user: { id: parseInt(memberId, 10) },
-      })
-    ).affected;
-
-    if (res != null && res > 0) {
-      return `Member with id ${memberId} removed successfully`;
-    }
-    return 'Member not found';
+  // Both routes use the target user's id, matching the existing Settings client.
+  private async mutableMember(workspaceId: string, memberId: string) {
+    const member = await this.workspaceMembersRepo.findOne({
+      where: {
+        workspace: { id: positiveId(workspaceId) },
+        user: { id: positiveId(memberId) },
+      },
+      relations: { workspace: { ownerUser: true } },
+    });
+    if (!member) throw new NotFoundException('Member not found');
+    if (
+      member.role === Role.OWNER ||
+      member.workspace.ownerUser?.id === Number(memberId)
+    )
+      throw new ForbiddenException(
+        'The workspace owner cannot be removed or demoted',
+      );
+    return member;
   }
-
+  async removeMember(workspaceId: string, memberId: string) {
+    const member = await this.mutableMember(workspaceId, memberId);
+    const result = await this.workspaceMembersRepo.softDelete(member.id);
+    if (!result.affected) throw new NotFoundException('Member not found');
+    return 'Member removed successfully';
+  }
   async updateMemberRole(
     workspaceId: string,
     memberId: string,
-    updateWorkspaceMemberDto: UpdateWorkspaceMemberDto,
-  ): Promise<string> {
-    const member = await this.workspaceMembersRepo.findOne({
-      where: {
-        user: {
-          id: parseInt(memberId, 10),
-        },
-        workspace: {
-          id: parseInt(workspaceId, 10),
-        },
-      },
+    dto: UpdateWorkspaceMemberDto,
+  ) {
+    if (dto.role === Role.OWNER)
+      throw new ForbiddenException('Ownership cannot be granted here');
+    const member = await this.mutableMember(workspaceId, memberId);
+    const result = await this.workspaceMembersRepo.update(member.id, {
+      role: dto.role,
     });
-
-    if (!member) {
-      throw new NotFoundException(`Member with id ${memberId} not found`);
-    }
-
-    const res = (
-      await this.workspaceMembersRepo.update({ id: member.id }, updateWorkspaceMemberDto)
-    ).affected;
-    if (res != null && res > 0) {
-      return 'updated successfully';
-    }
-    return 'Failed to update';
+    if (!result.affected) throw new NotFoundException('Member not found');
+    return 'updated successfully';
   }
 
   async sendInvitaionMail(id: number): Promise<void> {
@@ -130,7 +144,9 @@ export class WorkspaceMemberService {
         `Dear ${data.member_name}, ${data.owner} has added you to workspace: ${data.workspace_name}`,
       );
     } catch {
-      this.logger.warn(`Workspace invitation email failed for membership #${id}`);
+      this.logger.warn(
+        `Workspace invitation email failed for membership #${id}`,
+      );
     }
   }
 }

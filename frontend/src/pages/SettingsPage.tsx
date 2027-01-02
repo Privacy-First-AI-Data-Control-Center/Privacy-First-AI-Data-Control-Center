@@ -1,3 +1,4 @@
+import { InvitationManager, AccountAccess } from '../components/AccountActions';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
@@ -204,7 +205,7 @@ function toIsoDate(value: string): string | undefined {
 }
 
 export function SettingsPage() {
-  const { user, refreshUser } = useAuth();
+  const { user, refreshUser, clearLocalSession } = useAuth();
   const {
     activeWorkspace,
     activeWorkspaceId,
@@ -221,7 +222,7 @@ export function SettingsPage() {
   const canUpdateWorkspace = hasPermission(activeRole, 'workspace:update');
   const canDeleteWorkspace = hasPermission(activeRole, 'workspace:delete');
 
-  const [activeTab, setActiveTab] = useState<SettingsTab>('members');
+  const [activeTab, setActiveTab] = useState<SettingsTab>(activeWorkspaceId ? 'members' : 'account');
   const [globalFeedback, setGlobalFeedback] = useState<string | null>(null);
 
   /* -------------------- Tab 1: Members & RBAC State -------------------- */
@@ -325,7 +326,7 @@ export function SettingsPage() {
 
   /* -------------------------- Data Loaders ----------------------------- */
   const loadMembers = useCallback(async () => {
-    if (!activeWorkspaceId) {
+    if (!activeWorkspaceId || !canManageMembers) {
       setMembers([]);
       return;
     }
@@ -347,7 +348,7 @@ export function SettingsPage() {
     } finally {
       setMembersLoading(false);
     }
-  }, [activeWorkspaceId]);
+  }, [activeWorkspaceId, canManageMembers]);
 
   const loadRetention = useCallback(async () => {
     if (!activeWorkspaceId || !canViewRetention) {
@@ -775,7 +776,7 @@ export function SettingsPage() {
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      setGlobalFeedback('Password changed successfully.');
+      clearLocalSession();
     } catch (err) {
       setPasswordError(getApiErrorMessage(err, 'Failed to change password'));
     } finally {
@@ -889,6 +890,7 @@ export function SettingsPage() {
       {/* ================= TAB 1: MEMBERS & RBAC ================= */}
       {activeTab === 'members' && (
         <div className="space-y-5">
+          {canManageMembers && activeWorkspaceId && <InvitationManager key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
           {membersError && (
             <ErrorBanner
               title="Member management error"
@@ -940,7 +942,7 @@ export function SettingsPage() {
                       onChange={(e) => setAddMemberRole(e.target.value as Role)}
                       className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
                     >
-                      {ROLES.map((r) => (
+                      {ROLES.filter(r=>r!=='OWNER').map((r) => (
                         <option key={r} value={r}>
                           {r}
                         </option>
@@ -960,6 +962,7 @@ export function SettingsPage() {
             </Card>
           </RoleGate>
 
+          {canManageMembers && (
           <Card>
             <CardHeader
               title={`Workspace Members (${members.length})`}
@@ -1059,7 +1062,7 @@ export function SettingsPage() {
                                 <div className="inline-flex items-center gap-1.5">
                                   <select
                                     aria-label={`Change role for ${member.user?.displayName ?? `User #${targetUserId}`}`}
-                                    disabled={busy}
+                                    disabled={busy || member.role === 'OWNER'}
                                     value={draftRole}
                                     onChange={(e) =>
                                       setRoleDrafts((prev) => ({
@@ -1069,7 +1072,7 @@ export function SettingsPage() {
                                     }
                                     className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-800"
                                   >
-                                    {ROLES.map((r) => (
+                                    {ROLES.filter(r=>r!=='OWNER'||member.role==='OWNER').map((r) => (
                                       <option key={r} value={r}>
                                         {r}
                                       </option>
@@ -1077,7 +1080,7 @@ export function SettingsPage() {
                                   </select>
                                   <button
                                     type="button"
-                                    disabled={busy || draftRole === member.role}
+                                    disabled={busy || member.role === 'OWNER' || draftRole === member.role}
                                     onClick={() =>
                                       void handleChangeMemberRole(member)
                                     }
@@ -1087,7 +1090,7 @@ export function SettingsPage() {
                                   </button>
                                   <button
                                     type="button"
-                                    disabled={busy || isSelf}
+                                    disabled={busy || isSelf || member.role === 'OWNER'}
                                     onClick={() => setRemoveTarget(member)}
                                     title={
                                       isSelf
@@ -1111,6 +1114,7 @@ export function SettingsPage() {
               )}
             </CardContent>
           </Card>
+          )}
 
           {/* 4-Role RBAC Permission Matrix */}
           <Card>
@@ -2117,6 +2121,7 @@ export function SettingsPage() {
       {/* ================= TAB 5: ACCOUNT & WORKSPACE ================= */}
       {activeTab === 'account' && (
         <div className="space-y-5">
+          <AccountAccess refresh={refreshWorkspaces} />
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
             {/* Update Own Profile (safe fields only) */}
             <Card>
@@ -2205,7 +2210,7 @@ export function SettingsPage() {
             <Card>
               <CardHeader
                 title="Change Password"
-                subtitle="Rotate your account credentials using a strong unique password."
+                subtitle="Changing your password will sign you out on all devices."
               />
               <CardContent>
                 <form

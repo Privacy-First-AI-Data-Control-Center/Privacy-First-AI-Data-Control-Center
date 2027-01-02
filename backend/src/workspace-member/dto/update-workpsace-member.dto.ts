@@ -1,4 +1,7 @@
-import { PartialType } from "@nestjs/mapped-types";
-import { CreateWorkspaceMemberDto } from "./create-workspace-member.dto.js";
+import { PickType } from '@nestjs/mapped-types';
+import { CreateWorkspaceMemberDto } from './create-workspace-member.dto.js';
 
-export class UpdateWorkspaceMemberDto extends PartialType(CreateWorkspaceMemberDto){}
+export class UpdateWorkspaceMemberDto extends PickType(
+  CreateWorkspaceMemberDto,
+  ['role'] as const,
+) {}

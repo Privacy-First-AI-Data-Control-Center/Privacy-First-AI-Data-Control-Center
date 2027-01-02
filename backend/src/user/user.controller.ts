@@ -1,4 +1,12 @@
-import { Body, Controller, Delete, Get, Patch, Req, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Patch,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { UserService, type SafeUserProfile } from './user.service.js';
 import { JwtGuard } from '../auth/jwtGuard.guard.js';
@@ -7,7 +15,7 @@ import { ChangePasswordDto } from './dto/change-password.dto.js';
 import type { WorkspaceWithRole } from '../workspace/workspace.service.js';
 
 @ApiTags('User Profile')
-@Controller('user')
+@Controller(['users', 'user'])
 export class UserController {
   constructor(private readonly userService: UserService) {}
 
@@ -35,7 +43,10 @@ export class UserController {
     @Req() req: any,
     @Body() changePasswordDto: ChangePasswordDto,
   ): Promise<string> {
-    return await this.userService.changePassword(req.user.id, changePasswordDto);
+    return await this.userService.changePassword(
+      req.user.id,
+      changePasswordDto,
+    );
   }
 
   @ApiOperation({ summary: 'Soft-delete authenticated user account' })
@@ -45,7 +56,9 @@ export class UserController {
     return await this.userService.deleteUser(req.user.id);
   }
 
-  @ApiOperation({ summary: 'List workspaces owned by or shared with authenticated user' })
+  @ApiOperation({
+    summary: 'List workspaces owned by or shared with authenticated user',
+  })
   @Get('/me/workspaces')
   @UseGuards(JwtGuard)
   async getMyWorkpaces(@Req() req: any): Promise<WorkspaceWithRole[]> {

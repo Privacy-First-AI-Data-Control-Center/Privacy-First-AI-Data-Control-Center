@@ -585,7 +585,7 @@ export function AppShell() {
 
             {wsLoading && workspaces.length === 0 ? (
               <LoadingState label="Loading your governance workspaces…" />
-            ) : workspaces.length === 0 && !wsError ? (
+            ) : workspaces.length === 0 && !wsError && location.pathname !== '/settings' ? (
               <div className="mx-auto max-w-xl py-12">
                 <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-8 text-center shadow-xs">
                   <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600 ring-1 ring-indigo-200/70">
@@ -608,6 +608,7 @@ export function AppShell() {
                       <Plus className="h-4 w-4" />
                       Create First Workspace
                     </button>
+                    <NavLink className="text-sm font-semibold text-indigo-700" to="/settings">Review invitations</NavLink>
                   </div>
                 </div>
               </div>

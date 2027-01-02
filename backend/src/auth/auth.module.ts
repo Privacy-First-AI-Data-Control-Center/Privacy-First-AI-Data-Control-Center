@@ -1,3 +1,4 @@
+import { EmailModule } from '../email/email.module.js';
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
@@ -13,6 +14,7 @@ import { resolveJwtSecret } from './jwt-secret.util.js';
   imports: [
     ConfigModule,
     UserModule,
+    EmailModule,
     JwtModule.registerAsync({
       global: true,
       imports: [ConfigModule],

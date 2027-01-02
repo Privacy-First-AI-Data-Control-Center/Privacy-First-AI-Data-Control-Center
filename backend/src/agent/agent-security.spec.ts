@@ -35,9 +35,19 @@ describe('Phase 7 Gate: Backend Device Auth, Workspace Isolation & Allowlist DTO
       expiresAt: new Date(Date.now() + 60_000),
       revokedAt: null,
       lastUsedAt: null,
-      device: { id: 101, deviceName: 'dev-box-a', deviceStatus: DeviceStatus.ACTIVE },
+      device: {
+        workspace: { id: 10 },
+        id: 101,
+        deviceName: 'dev-box-a',
+        deviceStatus: DeviceStatus.ACTIVE,
+      },
       workspace: { id: 10 },
-      agentInstallation: { id: 55, installationId: 'inst-a', agentStatus: AgentStatus.ACTIVE },
+      agentInstallation: {
+        device: { id: 101 },
+        id: 55,
+        installationId: 'inst-a',
+        agentStatus: AgentStatus.ACTIVE,
+      },
     };
 
     const makeGuard = (record: unknown) => {
@@ -71,7 +81,9 @@ describe('Phase 7 Gate: Backend Device Auth, Workspace Isolation & Allowlist DTO
       });
       await expect(
         revokedGuard.canActivate(
-          makeExecutionContext({ headers: { authorization: `Bearer ${validRawToken}` } }),
+          makeExecutionContext({
+            headers: { authorization: `Bearer ${validRawToken}` },
+          }),
         ),
       ).rejects.toThrow(UnauthorizedException);
 
@@ -81,7 +93,9 @@ describe('Phase 7 Gate: Backend Device Auth, Workspace Isolation & Allowlist DTO
       });
       await expect(
         expiredGuard.canActivate(
-          makeExecutionContext({ headers: { authorization: `Bearer ${validRawToken}` } }),
+          makeExecutionContext({
+            headers: { authorization: `Bearer ${validRawToken}` },
+          }),
         ),
       ).rejects.toThrow(UnauthorizedException);
 
@@ -91,7 +105,9 @@ describe('Phase 7 Gate: Backend Device Auth, Workspace Isolation & Allowlist DTO
       });
       await expect(
         revokedDeviceGuard.canActivate(
-          makeExecutionContext({ headers: { authorization: `Bearer ${validRawToken}` } }),
+          makeExecutionContext({
+            headers: { authorization: `Bearer ${validRawToken}` },
+          }),
         ),
       ).rejects.toThrow(UnauthorizedException);
     });
@@ -145,18 +161,27 @@ describe('Phase 7 Gate: Backend Device Auth, Workspace Isolation & Allowlist DTO
     it('blocks non-member users with 403 and allows members or owners', async () => {
       const memberRepo = { findOne: vi.fn(async () => null) };
       const workspaceRepo = { findOne: vi.fn(async () => null) };
-      const guard = new WorkspaceMemberGuard(memberRepo as never, workspaceRepo as never);
+      const guard = new WorkspaceMemberGuard(
+        memberRepo as never,
+        workspaceRepo as never,
+      );
 
       await expect(
         guard.canActivate(
-          makeExecutionContext({ user: { id: 5 }, params: { workspaceId: '10' } }),
+          makeExecutionContext({
+            user: { id: 5 },
+            params: { workspaceId: '10' },
+          }),
         ),
       ).rejects.toThrow(ForbiddenException);
 
       memberRepo.findOne.mockResolvedValueOnce({ id: 1 } as never);
       await expect(
         guard.canActivate(
-          makeExecutionContext({ user: { id: 5 }, params: { workspaceId: '10' } }),
+          makeExecutionContext({
+            user: { id: 5 },
+            params: { workspaceId: '10' },
+          }),
         ),
       ).resolves.toBe(true);
     });
@@ -186,7 +211,10 @@ describe('Phase 7 Gate: Backend Device Auth, Workspace Isolation & Allowlist DTO
       const service = new AgentService(
         {
           findOne: vi.fn(async () => null),
-          create: vi.fn((x: unknown) => ({ ...installation, ...(x as object) })),
+          create: vi.fn((x: unknown) => ({
+            ...installation,
+            ...(x as object),
+          })),
           save: vi.fn(async (x: unknown) => x),
           update: vi.fn(async () => ({ affected: 1 })),
         } as never,
@@ -204,8 +232,9 @@ describe('Phase 7 Gate: Backend Device Auth, Workspace Isolation & Allowlist DTO
             if (!storedCodes.includes(x)) storedCodes.push(x);
             return x;
           }),
-          findOne: vi.fn(async ({ where }: { where: { codeHash: string } }) =>
-            storedCodes.find((c) => c.codeHash === where.codeHash) ?? null,
+          findOne: vi.fn(
+            async ({ where }: { where: { codeHash: string } }) =>
+              storedCodes.find((c) => c.codeHash === where.codeHash) ?? null,
           ),
         } as never,
         {} as never,
@@ -218,10 +247,29 @@ describe('Phase 7 Gate: Backend Device Auth, Workspace Isolation & Allowlist DTO
         {} as never,
       );
 
+      const repos = service as unknown as Record<string, any>;
+      for (const key of [
+        'enrollmentCodeRepo',
+        'agentInstallationRepo',
+        'agentCredentialRepo',
+        'deviceRepo',
+      ])
+        repos[key].target = key;
+      repos.deviceRepo.existsBy = async () => true;
+      repos.enrollmentCodeRepo.manager = {
+        transaction: (run: Function) =>
+          run({ getRepository: (key: string) => repos[key] }),
+      };
+      repos.enrollmentCodeRepo.update = async (_: unknown, patch: object) => {
+        Object.assign(storedCodes[0]!, patch);
+        return { affected: 1 };
+      };
       // 1. Issue one-time code
       const issued = await service.issueEnrollmentCode(10, 42, 1);
       expect(issued.enrollmentToken).toMatch(/^pfai_enroll_/);
-      expect(storedCodes[0]?.codeHash).toBe(hashAgentSecret(issued.enrollmentToken));
+      expect(storedCodes[0]?.codeHash).toBe(
+        hashAgentSecret(issued.enrollmentToken),
+      );
       // Plaintext enrollment code is NEVER stored
       expect(JSON.stringify(storedCodes)).not.toContain(issued.enrollmentToken);
 
@@ -234,7 +282,9 @@ describe('Phase 7 Gate: Backend Device Auth, Workspace Isolation & Allowlist DTO
       });
       expect(completed.success).toBe(true);
       expect(completed.agentCredential).toMatch(/^pfai_dev_/);
-      expect(JSON.stringify(storedCreds)).not.toContain(completed.agentCredential);
+      expect(JSON.stringify(storedCreds)).not.toContain(
+        completed.agentCredential,
+      );
 
       // 3. Replaying the same one-time enrollment code must fail with 401
       await expect(

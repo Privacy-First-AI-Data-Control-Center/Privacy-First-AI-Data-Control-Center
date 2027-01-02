@@ -410,6 +410,12 @@ export const apiClient = {
         method: 'POST',
       }),
 
+    forgotPassword: (email: string) => request<{ success: boolean }>('/auth/forgot-password', {method:'POST',auth:false,body:{email}}),
+    resendVerification: (email: string) => request<{ success: boolean }>('/auth/resend-verification', {method:'POST',auth:false,body:{email}}),
+    verifyEmail: (token: string) => request<{ success: boolean }>('/auth/verify-email', {method:'POST',auth:false,body:{token}}),
+    sessions: () => request<{id:string;createdAt:string;expiresAt:string;current:boolean}[]>('/auth/sessions'),
+    revokeSession: (sessionId:string) => request<{success:boolean}>(`/auth/sessions/${sessionId}`,{method:'DELETE'}),
+
     resetPassword: (payload: { token: string; newPassword: string }) =>
       request<{ success: boolean }>('/auth/reset-password', {
         method: 'POST', auth: false, body: payload,
@@ -467,6 +473,13 @@ export const apiClient = {
   },
 
   /* ---------------------------------- Members ---------------------------------- */
+  invitations: {
+    list: (workspaceId:number) => request<{id:string;email:string;role:string;expiresAt:string}[]>(`/workspaces/${workspaceId}/invitations`),
+    send: (workspaceId:number,email:string,role:string) => request<{id:string}>(`/workspaces/${workspaceId}/invitations`,{method:'POST',body:{email,role}}),
+    cancel: (workspaceId:number,invitationId:string) => request<{success:boolean}>(`/workspaces/${workspaceId}/invitations/${invitationId}`,{method:'DELETE'}),
+    inbox: () => request<{id:string;name:string;role:string;expiresAt:string}[]>('/users/me/invitations'),
+    accept: (invitationId:string) => request<{workspaceId:number}>(`/users/me/invitations/${invitationId}/accept`,{method:'POST'}),
+  },
   members: {
     list: (workspaceId: number) =>
       request<WorkspaceMember[]>(`/workspace/${workspaceId}/members`),

@@ -16,7 +16,10 @@ import { Role } from '../user/enum/role.js';
 import { WorkspaceType } from './enum/workspace-type.js';
 import { WorkspaceStatus } from './enum/workspace-status.js';
 
-function makeContext(req: Record<string, unknown>, roles?: Role[]): {
+function makeContext(
+  req: Record<string, unknown>,
+  roles?: Role[],
+): {
   context: ExecutionContext;
   reflector: Reflector;
 } {
@@ -53,7 +56,20 @@ describe('Workspace Isolation, Per-Workspace Roles & Device/Query Fixes', () => 
       save: vi.fn(async (m) => ({ id: 88, ...m })),
     };
 
-    const service = new WorkspaceService(workspaceRepo as never, memberRepo as never);
+    Object.assign(workspaceRepo, {
+      manager: {
+        transaction: (run: Function) =>
+          run({
+            query: async () => [{ id: 3 }],
+            getRepository: (model: Function) =>
+              model.name === 'Workspaces' ? workspaceRepo : memberRepo,
+          }),
+      },
+    });
+    const service = new WorkspaceService(
+      workspaceRepo as never,
+      memberRepo as never,
+    );
     const created = await service.createWorkspace({
       name: 'Security Ops',
       workspaceType: WorkspaceType.TEAM,
@@ -78,7 +94,12 @@ describe('Workspace Isolation, Per-Workspace Roles & Device/Query Fixes', () => 
       addSelect: vi.fn().mockReturnThis(),
       where: vi.fn().mockReturnThis(),
       getMany: vi.fn(async () => [
-        { id: 1, name: 'Owned WS', ownerUser: { id: 5 }, createdAt: new Date('2026-11-29T00:00:00Z') },
+        {
+          id: 1,
+          name: 'Owned WS',
+          ownerUser: { id: 5 },
+          createdAt: new Date('2026-11-29T00:00:00Z'),
+        },
       ]),
     };
     const memberQb = {
@@ -91,12 +112,22 @@ describe('Workspace Isolation, Per-Workspace Roles & Device/Query Fixes', () => 
         {
           id: 10,
           role: Role.OWNER,
-          workspace: { id: 1, name: 'Owned WS', ownerUser: { id: 5 }, createdAt: new Date('2026-11-29T00:00:00Z') },
+          workspace: {
+            id: 1,
+            name: 'Owned WS',
+            ownerUser: { id: 5 },
+            createdAt: new Date('2026-11-29T00:00:00Z'),
+          },
         },
         {
           id: 11,
           role: Role.VIEWER,
-          workspace: { id: 2, name: 'Shared WS', ownerUser: { id: 9 }, createdAt: new Date('2026-11-28T00:00:00Z') },
+          workspace: {
+            id: 2,
+            name: 'Shared WS',
+            ownerUser: { id: 9 },
+            createdAt: new Date('2026-11-28T00:00:00Z'),
+          },
         },
       ]),
     };
@@ -104,11 +135,18 @@ describe('Workspace Isolation, Per-Workspace Roles & Device/Query Fixes', () => 
     const workspaceRepo = { createQueryBuilder: vi.fn(() => ownedQb) };
     const memberRepo = { createQueryBuilder: vi.fn(() => memberQb) };
 
-    const service = new WorkspaceService(workspaceRepo as never, memberRepo as never);
+    const service = new WorkspaceService(
+      workspaceRepo as never,
+      memberRepo as never,
+    );
     const list = await service.getMyWorkpaces(5);
 
-    expect(ownedQb.where).toHaveBeenCalledWith('ownerUser.id = :userId', { userId: 5 });
-    expect(memberQb.where).toHaveBeenCalledWith('memberUser.id = :userId', { userId: 5 });
+    expect(ownedQb.where).toHaveBeenCalledWith('ownerUser.id = :userId', {
+      userId: 5,
+    });
+    expect(memberQb.where).toHaveBeenCalledWith('memberUser.id = :userId', {
+      userId: 5,
+    });
     expect(list).toHaveLength(2);
     expect(list.find((w) => w.id === 1)?.myRole).toBe(Role.OWNER);
     expect(list.find((w) => w.id === 2)?.myRole).toBe(Role.VIEWER);
@@ -128,9 +166,18 @@ describe('Workspace Isolation, Per-Workspace Roles & Device/Query Fixes', () => 
 
     // Unauthenticated request -> 401
     {
-      const { context, reflector } = makeContext({ params: { workspaceId: '10' } }, [Role.VIEWER]);
-      const guard = new WorkspaceRoleGuard(reflector, workspaceRepo as never, memberRepo as never);
-      await expect(guard.canActivate(context)).rejects.toThrow(UnauthorizedException);
+      const { context, reflector } = makeContext(
+        { params: { workspaceId: '10' } },
+        [Role.VIEWER],
+      );
+      const guard = new WorkspaceRoleGuard(
+        reflector,
+        workspaceRepo as never,
+        memberRepo as never,
+      );
+      await expect(guard.canActivate(context)).rejects.toThrow(
+        UnauthorizedException,
+      );
     }
 
     // Global MEMBER who owns Workspace #10 -> allowed on OWNER-only route
@@ -140,7 +187,11 @@ describe('Workspace Isolation, Per-Workspace Roles & Device/Query Fixes', () => 
         params: { id: '10' },
       };
       const { context, reflector } = makeContext(req, [Role.OWNER]);
-      const guard = new WorkspaceRoleGuard(reflector, workspaceRepo as never, memberRepo as never);
+      const guard = new WorkspaceRoleGuard(
+        reflector,
+        workspaceRepo as never,
+        memberRepo as never,
+      );
       await expect(guard.canActivate(context)).resolves.toBe(true);
       expect(req.workspaceRole).toBe(Role.OWNER);
     }
@@ -152,8 +203,14 @@ describe('Workspace Isolation, Per-Workspace Roles & Device/Query Fixes', () => 
         params: { workspaceId: '10' },
       };
       const { context, reflector } = makeContext(req, [Role.OWNER, Role.ADMIN]);
-      const guard = new WorkspaceRoleGuard(reflector, workspaceRepo as never, memberRepo as never);
-      await expect(guard.canActivate(context)).rejects.toThrow(ForbiddenException);
+      const guard = new WorkspaceRoleGuard(
+        reflector,
+        workspaceRepo as never,
+        memberRepo as never,
+      );
+      await expect(guard.canActivate(context)).rejects.toThrow(
+        ForbiddenException,
+      );
     }
 
     // Non-member -> 404 anti-enumeration
@@ -162,9 +219,20 @@ describe('Workspace Isolation, Per-Workspace Roles & Device/Query Fixes', () => 
         user: { id: 99, role: Role.OWNER },
         params: { workspaceId: '10' },
       };
-      const { context, reflector } = makeContext(req, [Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER]);
-      const guard = new WorkspaceRoleGuard(reflector, workspaceRepo as never, memberRepo as never);
-      await expect(guard.canActivate(context)).rejects.toThrow(NotFoundException);
+      const { context, reflector } = makeContext(req, [
+        Role.OWNER,
+        Role.ADMIN,
+        Role.MEMBER,
+        Role.VIEWER,
+      ]);
+      const guard = new WorkspaceRoleGuard(
+        reflector,
+        workspaceRepo as never,
+        memberRepo as never,
+      );
+      await expect(guard.canActivate(context)).rejects.toThrow(
+        NotFoundException,
+      );
     }
   });
 
@@ -175,7 +243,9 @@ describe('Workspace Isolation, Per-Workspace Roles & Device/Query Fixes', () => 
       findOne: vi.fn(async () => null),
     };
     const agentService = { getAgentList: vi.fn(async () => []) };
-    const workspaceService = { getWorkspaceById: vi.fn(async () => ({ id: 1 })) };
+    const workspaceService = {
+      getWorkspaceById: vi.fn(async () => ({ id: 1 })),
+    };
 
     const service = new DeviceService(
       deviceRepo as never,
@@ -194,7 +264,9 @@ describe('Workspace Isolation, Per-Workspace Roles & Device/Query Fixes', () => 
     expect(enrolled.device.id).toBe(77);
 
     // Device 999 does not belong to Workspace 1 -> must throw NotFoundException and never call agentService
-    await expect(service.getAgentList('1', '999')).rejects.toThrow(NotFoundException);
+    await expect(service.getAgentList('1', '999')).rejects.toThrow(
+      NotFoundException,
+    );
     expect(agentService.getAgentList).not.toHaveBeenCalled();
   });
 

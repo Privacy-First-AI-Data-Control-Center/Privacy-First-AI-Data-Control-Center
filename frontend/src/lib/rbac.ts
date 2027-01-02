@@ -36,24 +36,24 @@ export const ROLE_RANK: Record<Role, number> = {
 
 const VIEWER_PERMISSIONS: readonly Permission[] = [
   'dashboard:view',
-  'devices:view',
   'integrations:view',
   'policies:view',
   'events:view',
   'alerts:view',
   'reports:view',
-  'members:view',
   'settings:view',
 ];
 
 const MEMBER_PERMISSIONS: readonly Permission[] = [
   ...VIEWER_PERMISSIONS,
+  'devices:view',
   'alerts:triage',
   'policies:simulate',
 ];
 
 const ADMIN_PERMISSIONS: readonly Permission[] = [
   ...MEMBER_PERMISSIONS,
+  'members:view',
   'devices:manage',
   'integrations:manage',
   'policies:manage',

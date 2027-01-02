@@ -1,4 +1,15 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { UseInterceptors } from '@nestjs/common';
+import { ControlAuditInterceptor } from '../common/interceptors/control-audit.interceptor.js';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { WorkspaceMemberService } from './workspace-member.service.js';
 import { CreateWorkspaceMemberDto } from './dto/create-workspace-member.dto.js';
@@ -9,11 +20,17 @@ import { WorkspaceRoles } from '../alert/guard/workspace-roles.decorator.js';
 import { Role } from '../user/enum/role.js';
 import { UpdateWorkspaceMemberDto } from './dto/update-workpsace-member.dto.js';
 
+@UseInterceptors(ControlAuditInterceptor)
 @ApiTags('Workspace Members')
-@Controller('workspace/:workspaceId/members')
+@Controller([
+  'workspaces/:workspaceId/members',
+  'workspace/:workspaceId/members',
+])
 @UseGuards(JwtGuard, WorkspaceRoleGuard)
 export class WorkspaceMemberController {
-  constructor(private readonly workspaceMemberService: WorkspaceMemberService) {}
+  constructor(
+    private readonly workspaceMemberService: WorkspaceMemberService,
+  ) {}
 
   @Post()
   @WorkspaceRoles(Role.OWNER, Role.ADMIN)
@@ -22,12 +39,16 @@ export class WorkspaceMemberController {
     @Body() createWorkspaceMemberDto: CreateWorkspaceMemberDto,
   ): Promise<string> {
     createWorkspaceMemberDto.workspaceId = parseInt(workspaceId, 10);
-    return await this.workspaceMemberService.addMember(createWorkspaceMemberDto);
+    return await this.workspaceMemberService.addMember(
+      createWorkspaceMemberDto,
+    );
   }
 
   @Get()
-  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
-  async getAllMembers(@Param('workspaceId') workspaceId: string): Promise<WorkspaceMembers[]> {
+  @WorkspaceRoles(Role.OWNER, Role.ADMIN)
+  async getAllMembers(
+    @Param('workspaceId') workspaceId: string,
+  ): Promise<WorkspaceMembers[]> {
     return await this.workspaceMemberService.getAllMembers(workspaceId);
   }
 
@@ -37,7 +58,10 @@ export class WorkspaceMemberController {
     @Param('workspaceId') workspaceId: string,
     @Param('memberId') memberId: string,
   ): Promise<string> {
-    return await this.workspaceMemberService.removeMember(workspaceId, memberId);
+    return await this.workspaceMemberService.removeMember(
+      workspaceId,
+      memberId,
+    );
   }
 
   @Patch('/:memberId')

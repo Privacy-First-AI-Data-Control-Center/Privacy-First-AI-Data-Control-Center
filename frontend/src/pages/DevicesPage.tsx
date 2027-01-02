@@ -126,6 +126,7 @@ export function DevicesPage() {
   const [revokeSubmitting, setRevokeSubmitting] = useState<boolean>(false);
   const [revokeError, setRevokeError] = useState<string | null>(null);
 
+  const canViewDevices = hasPermission(activeRole, 'devices:view');
   const canManageDevices = hasPermission(activeRole, 'devices:manage');
 
   const fetchDevices = useCallback(
@@ -150,15 +151,15 @@ export function DevicesPage() {
   );
 
   useEffect(() => {
-    if (!activeWorkspaceId) {
+    if (!activeWorkspaceId || !canViewDevices) {
       setDevices([]);
       setError(null);
       return;
     }
     void fetchDevices(activeWorkspaceId, false);
-  }, [activeWorkspaceId, fetchDevices]);
+  }, [activeWorkspaceId, fetchDevices, canViewDevices]);
 
-  useRefresh(()=>{if(activeWorkspaceId&&!loading&&!refreshing)void fetchDevices(activeWorkspaceId,true)});
+  useRefresh(()=>{if(canViewDevices&&activeWorkspaceId&&!loading&&!refreshing)void fetchDevices(activeWorkspaceId,true)});
   // Countdown tick while One-Time Enrollment Code modal is open
   useEffect(() => {
     if (!codeModalDevice || !codeData?.expiresAt) return;
@@ -194,11 +195,11 @@ export function DevicesPage() {
       setSelectedDevice(device);
       setInstallations(device.agentInstallations ?? []);
       setInstallationsError(null);
-      if (activeWorkspaceId) {
+      if (activeWorkspaceId && canManageDevices) {
         void loadInstallations(activeWorkspaceId, device.id);
       }
     },
-    [activeWorkspaceId, loadInstallations],
+    [activeWorkspaceId, loadInstallations, canManageDevices],
   );
 
   const closeDeviceDetails = useCallback(() => {
@@ -365,6 +366,7 @@ export function DevicesPage() {
     });
   }, [devices, searchQuery, statusFilter]);
 
+  if (activeWorkspaceId && !canViewDevices) return <div className="space-y-3"><ReadOnlyNotice role={activeRole} /><p>Device inventory requires a member, admin or owner role.</p></div>;
   if (!activeWorkspaceId || !activeWorkspace) {
     return (
       <EmptyState
@@ -773,7 +775,7 @@ export function DevicesPage() {
               )}
             </dl>
 
-            <div>
+            {canManageDevices && <div>
               <div className="mb-3 flex items-center justify-between">
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
                   Agent Installations ({installations.length})
@@ -849,7 +851,7 @@ export function DevicesPage() {
                   </div>
                 )
               )}
-            </div>
+            </div>}
           </div>
         )}
       </Modal>

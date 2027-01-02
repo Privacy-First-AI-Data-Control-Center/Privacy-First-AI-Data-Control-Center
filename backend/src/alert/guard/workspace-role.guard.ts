@@ -20,7 +20,8 @@ export class WorkspaceRoleGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
     @InjectRepository(Workspaces) private workspaceRepo: Repository<Workspaces>,
-    @InjectRepository(WorkspaceMembers) private memberRepo: Repository<WorkspaceMembers>,
+    @InjectRepository(WorkspaceMembers)
+    private memberRepo: Repository<WorkspaceMembers>,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -43,7 +44,10 @@ export class WorkspaceRoleGuard implements CanActivate {
     const rawWorkspaceId = req.params?.workspaceId ?? req.params?.id;
     const workspaceId = Number(rawWorkspaceId);
 
-    if (!Number.isInteger(workspaceId) || workspaceId <= 0) {
+    if (
+      !/^[1-9]\d*$/.test(String(rawWorkspaceId)) ||
+      workspaceId > 2147483647
+    ) {
       throw new BadRequestException('Invalid workspace id');
     }
 
@@ -66,7 +70,7 @@ export class WorkspaceRoleGuard implements CanActivate {
           user: { id: user.id },
         },
       });
-      role = member?.role ?? null;
+      role = member?.role === Role.OWNER ? null : (member?.role ?? null);
     }
 
     if (role === null) {
@@ -76,7 +80,9 @@ export class WorkspaceRoleGuard implements CanActivate {
     req.workspaceRole = role;
 
     if (requiredRoles && !requiredRoles.includes(role)) {
-      throw new ForbiddenException('You do not have permission for this action');
+      throw new ForbiddenException(
+        'You do not have permission for this action',
+      );
     }
     return true;
   }

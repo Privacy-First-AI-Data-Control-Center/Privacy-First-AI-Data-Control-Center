@@ -29,7 +29,7 @@ export default function ResetPassword({ close }: { close: (done: boolean) => voi
 
   return <Modal open title="Choose a new password" onClose={() => { if (!busy) close(false); }}>
     <form noValidate onSubmit={submit} className="space-y-4 text-sm text-slate-700">
-      <p>Use an existing reset token and at least six characters for your password. This page cannot issue tokens.</p>
+      <p>Use an existing reset token and at least six characters for your password. Request a token from Forgot password on the sign-in page.</p>
       {failed && <p role="alert">Reset not confirmed. Check your connection and make sure the token is valid and unused.</p>}
       {([['token', 'Reset token'], ['newPassword', 'New password'], ['confirmPassword', 'Confirm new password']] as const).map(([name, label]) => (
         <FormField key={name} id={`reset-${name}`} name={name} label={label} type="password" required

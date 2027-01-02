@@ -110,6 +110,7 @@ function screens(file, name, pages) {
   switch (file) {
     case 'ProtectionSettings': return [...pages].filter(([,src]) => /<ProtectionSettings\b/.test(src)).map(([page]) => page.slice(0,-4));
     case 'Presence': return [...pages].filter(([,src]) => /<Presence\b/.test(src)).map(([page]) => page.slice(0,-4));
+    case 'AccountActions': return name==='auth.verifyEmail'||name==='auth.resendVerification'?['Login','Settings']:name==='auth.forgotPassword'?['Login']:['Settings'];
     case 'ResetPassword': return [...pages].filter(([,src]) => /<ResetPassword\b/.test(src)).map(([page]) => page.slice(0,-4));
     case 'RecentActivity': return ['Dashboard'];
     case 'AuthContext': return ({'auth.login':['Login'], 'auth.register':['Register'], 'auth.logout':['AppShell','PhoneSession']})[name] ?? ['Session'];
@@ -211,6 +212,7 @@ export function inventory() {
 }
 
 const specialAccess = {
+  'POST /auth/forgot-password':'email', 'POST /auth/resend-verification':'email','POST /auth/verify-email':'verification token',
   'POST /auth/login': 'credentials', 'POST /auth/refresh': 'refresh token',
   'POST /auth/reset-password': 'reset token', 'POST /agent/enrollments/complete': 'enrollment code',
   'POST /pairing/redeem': 'reference + proof', 'GET /pairing/:reference': 'JWT + reference',
@@ -221,6 +223,7 @@ export function classify(rows) {
     const { key, path, calls, clients } = row;
     let status;
     if (!calls.length && (path.startsWith('/agent/') || ['/pairing/start','/pairing/redeem','/health/live','/health/ready','/'].includes(path))) status = 'machine-only';
+    else if (!calls.length && /^\/(users|workspaces)(\/|$)/.test(path) && rows.some(other=>other!==row && other.handler===row.handler && other.controller===row.controller && other.path===path.replace(/^\/(users|workspaces)(?=\/|$)/,prefix=>prefix.slice(0,-1)))) status='alias';
     else if (/\/device(\/|$)/.test(path) && !calls.length) status = 'alias';
     else if (key === 'GET /workspace' && !calls.length) status = 'alternate';
     else if (key === 'GET /user/me' && clients.length) status = 'partial';
@@ -231,6 +234,10 @@ export function classify(rows) {
 
 // Reviewed intent, not a claim that a matching HTTP path proves the UI works.
 const actions = {
+  'auth.verifyEmail':'Confirm email token','auth.forgotPassword':'Request a reset email','auth.resendVerification':'Request verification email',
+  'auth.sessions':'View active sessions','auth.revokeSession':'Revoke another session',
+  'invitations.send':'Invite by email','invitations.list':'Review pending invitations','invitations.cancel':'Withdraw invitation',
+  'invitations.inbox':'Review invitations to your verified address','invitations.accept':'Join invited workspace',
   'GET /workspaces/:workspaceId/search':'Select Workspace search and show results',
   'GET /workspaces/:workspaceId/monitoring/coverage':'Select Monitoring coverage and show results',
   'GET /workspaces/:workspaceId/findings':'Select Findings and show results',
@@ -280,9 +287,9 @@ const actions = {
   'GET /health/live':'Render /status API check on the server; Check again reloads',
   'GET /health/ready':'Render /status database readiness on the server; Check again reloads',
   'auth.login':'Submit sign-in', 'auth.register':'Submit registration',
-  'auth.logoutAll':'Account security → confirm sign out everywhere (server revocation is in memory)',
+  'auth.logoutAll':'Account security → confirm sign out everywhere (persistent session revocation)',
   'auth.deleteAccount':'Account security → type DELETE and confirm soft deletion',
-  'auth.resetPassword':'Use a reset token → set a new password (existing token required; no issuance endpoint)',
+  'auth.resetPassword':'Use a reset token → set a new password (request a token using Forgot password)',
   'auth.logout':'Sign out', 'PhoneSession:auth.logout':'Lock now or automatic lock',
   'auth.me':'Load or refresh signed-in profile', 'auth.updateProfile':'Save profile',
   'auth.changePassword':'Change password', fetch:'Retry authenticated request after 401 (refresh token required)',
@@ -388,7 +395,7 @@ function describe(row) {
   const {key, status, clients, calls, controller} = row;
   const client = clients.map(c => link(c.name, c.source)).join('<br>') || '—';
   if (status === 'machine-only') return machine(row);
-  if (status === 'alias') return [client, `Same handler as ${key.replace('/device', '/devices')}; no separate call.`];
+  if (status === 'alias') return [client, `Same handler as ${key.match(/\/device(\/|$)/) ? key.replace('/device','/devices') : key.replace(/^([A-Z]+ \/(?:user|workspace))s/,'$1')}; no separate call.`];
   if (status === 'alternate') return [client, 'Switcher uses GET /user/me/workspaces → same WorkspaceService.getMyWorkpaces via UserService.'];
   if (!calls.length) return [client, check(backlog[controller], `Review gap ${key}`)];
   const ui = new Map();

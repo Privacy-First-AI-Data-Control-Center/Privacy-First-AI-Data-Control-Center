@@ -1,6 +1,7 @@
+import { Matches, MaxLength } from 'class-validator';
 import {
   IsEmail,
-  IsEnum,
+  Equals,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -16,6 +17,8 @@ export class RegisterDto {
 
   @IsNotEmpty()
   @IsString()
+  @Matches(/^[^@\s]+$/)
+  @MaxLength(100)
   username: string;
 
   @IsOptional()
@@ -31,9 +34,11 @@ export class RegisterDto {
   @IsNotEmpty()
   @IsString()
   @MinLength(3)
+  @Matches(/\S/)
+  @MaxLength(128)
   displayName: string;
 
   @IsOptional()
-  @IsEnum(Role)
+  @Equals(Role.MEMBER)
   role?: Role;
 }

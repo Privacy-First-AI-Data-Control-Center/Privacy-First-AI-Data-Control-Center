@@ -13,20 +13,29 @@ export class ControlAuditInterceptor implements NestInterceptor {
     const req = ctx.switchToHttp().getRequest();
     const operation = ctx.getHandler().name;
     const target =
-      ctx.getClass().name === 'DeviceController' ? 'device' : 'policy';
-    if (
-      req.method === 'GET' ||
-      /simulate|test/i.test(operation) ||
-      (target === 'device' && operation !== 'revokeDevice')
-    )
+      (
+        {
+          DeviceController: 'device',
+          WorkspaceController: 'workspace',
+          WorkspaceMemberController: 'member',
+        } as Record<string, string>
+      )[ctx.getClass().name] ?? 'policy';
+    if (req.method === 'GET' || /simulate|test/i.test(operation))
       return next.handle();
     return next.handle().pipe(
       concatMap(async (result) => {
-        const id = req.params.deviceId ?? req.params.policyId ?? result?.id;
+        const id =
+          req.params.deviceId ??
+          req.params.policyId ??
+          req.params.memberId ??
+          req.params.id ??
+          result?.device?.id ??
+          result?.id ??
+          req.body?.userId;
         await this.db.query(
           `INSERT INTO "audit-logs"("workspaceId","actorUserId",action,"targetType","targetId") VALUES($1,$2,$3,$4,$5)`,
           [
-            +req.params.workspaceId,
+            Number(req.params.workspaceId ?? req.params.id ?? result?.id),
             req.user.id,
             target + '.' + operation,
             target,

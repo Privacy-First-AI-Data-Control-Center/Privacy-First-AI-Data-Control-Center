@@ -51,18 +51,15 @@ const EXPECTED_MATRIX: Record<Role, readonly Permission[]> = {
     'events:view',
     'alerts:view',
     'alerts:triage',
-    'members:view',
     'reports:view',
     'settings:view',
   ],
   VIEWER: [
     'dashboard:view',
-    'devices:view',
     'integrations:view',
     'policies:view',
     'events:view',
     'alerts:view',
-    'members:view',
     'reports:view',
     'settings:view',
   ],
@@ -122,7 +119,7 @@ describe('RBAC permission matrix', () => {
 
   it('keeps VIEWER strictly read-only with zero mutation or audit permissions', () => {
     expect(hasPermission('VIEWER', 'dashboard:view')).toBe(true);
-    expect(hasPermission('VIEWER', 'devices:view')).toBe(true);
+    expect(hasPermission('VIEWER', 'devices:view')).toBe(false);
     expect(hasPermission('VIEWER', 'integrations:view')).toBe(true);
     expect(hasPermission('VIEWER', 'policies:view')).toBe(true);
     expect(hasPermission('VIEWER', 'events:view')).toBe(true);

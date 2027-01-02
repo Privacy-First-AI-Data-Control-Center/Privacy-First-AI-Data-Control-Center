@@ -1,3 +1,5 @@
+import { Invitations1900000000005 } from './database/migrations/1900000000005-Invitations.js';
+import { Identity1900000000004 } from './database/migrations/1900000000004-Identity.js';
 import { Protection1900000000003 } from './database/migrations/1900000000003-Protection.js';
 import { Baseline1700000000000 } from './database/migrations/1700000000000-Baseline.js';
 import { Pairing1900000000001 } from './database/migrations/1900000000001-Pairing.js';
@@ -65,6 +67,8 @@ import { MonitoringSearchModule } from './monitoring-search/monitoring-search.mo
             Pairing1900000000001,
             Control1900000000002,
             Protection1900000000003,
+            Identity1900000000004,
+    Invitations1900000000005,
           ],
         };
       },
