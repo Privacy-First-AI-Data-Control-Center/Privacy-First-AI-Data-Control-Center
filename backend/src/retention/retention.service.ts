@@ -9,7 +9,6 @@ import { UpdateRetentionDto } from './dto/update-retention.dto.js';
 import { RetentionEntityType } from './enum/retention-entity-type.js';
 import { PreviewRetentionDto } from './dto/preview-retention.dto.js';
 import { Events } from '../events/entities/event.entity.js';
-import { set } from 'supertest/lib/cookies.js';
 
 @Injectable()
 export class RetentionService {

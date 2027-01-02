@@ -1,0 +1,5 @@
+services:
+  edge:
+    environment:
+      SITE: ${STACK_ORIGIN:?use stack}
+    ports: ['80:80', '443:443']

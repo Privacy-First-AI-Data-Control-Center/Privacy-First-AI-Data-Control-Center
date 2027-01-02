@@ -146,6 +146,24 @@ async function main() {
     input = {};
   }
 
+  // Native pre-tool operations must never fall through to the legacy monitor.
+  if (sourceArg === 'antigravity' && hookEventArg === 'PreToolUse') {
+    let reply = { decision: 'deny', reason: 'Local inspection unavailable.' };
+    try {
+      const { normalize, decision, output } = await import('../../../connected/protocol.mjs');
+      const { url, token } = loadEnvConfig();
+      const response = await fetch(url, {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2000),
+        headers: { 'Content-Type': 'application/json', 'x-webhook-token': token },
+        body: JSON.stringify(normalize(sourceArg, input, false)),
+      });
+      const result = decision(sourceArg, response.status, await response.json(), input);
+      reply = output(sourceArg, result, input);
+    } catch { /* Keep the denial on a missing bridge, timeout or invalid receipt. */ }
+    process.stdout.write(JSON.stringify(reply) + '\n');
+    return;
+  }
+
   // Normalize event name to valid hook_event_name
   const validEvents = new Set([
     'SessionStart',

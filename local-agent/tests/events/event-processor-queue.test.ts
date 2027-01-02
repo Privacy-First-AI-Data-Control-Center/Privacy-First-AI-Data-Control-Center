@@ -38,11 +38,11 @@ describe('Stage 4: EventProcessor & SQLite Persistent Queue', () => {
     }
   });
 
-  it('redacts secrets before SQLite persistence and queues normalized events', () => {
+  it('detects secrets in-memory without persisting raw command or secret to SQLite', () => {
     const { mapper, processor, queue } = createPipeline();
 
-    const mapped = mapper.mapHookToEvent({
-      hook_event_name: 'PostToolUse',
+    const rawPayload = {
+      hook_event_name: 'PostToolUse' as const,
       session_id: 'sess-500',
       cwd: '/home/shohag-rana/project',
       tool_name: 'Bash',
@@ -50,21 +50,27 @@ describe('Stage 4: EventProcessor & SQLite Persistent Queue', () => {
       tool_input: {
         command: 'export OPENAI_API_KEY=sk-proj-99999999999999999999 && npm start',
       },
-    });
+    };
 
-    const { normalizedEvent, queueResult } = processor.processMappedEvent(mapped);
+    const mapped = mapper.mapHookToEvent(rawPayload);
+    const { normalizedEvent, queueResult } = processor.processMappedEvent(
+      mapped,
+      rawPayload,
+    );
 
     expect(queueResult.enqueued).toBe(true);
     expect(queueResult.duplicate).toBe(false);
     expect(normalizedEvent.redaction.applied).toBe(true);
     expect(normalizedEvent.redaction.rules).toContain('OPENAI_API_KEY');
+    expect(normalizedEvent.redaction.redactedCount).toBeGreaterThanOrEqual(1);
 
-    // Verify the SQLite row on disk does NOT contain the raw secret
+    // Verify the SQLite row does NOT contain the raw secret, command, or working directory
     const storedRow = queue.findById(normalizedEvent.eventId);
     expect(storedRow).not.toBeNull();
     expect(storedRow?.status).toBe('PENDING');
     expect(storedRow?.payloadJson).not.toContain('sk-proj-99999999999999999999');
-    expect(storedRow?.payloadJson).toContain('[REDACTED:OPENAI_API_KEY]');
+    expect(storedRow?.payloadJson).not.toContain('npm start');
+    expect(storedRow?.payloadJson).not.toContain('/home/shohag-rana/project');
   });
 
   it('prevents duplicate ingestion when the same tool_use_id + hook_event_name is received twice', () => {

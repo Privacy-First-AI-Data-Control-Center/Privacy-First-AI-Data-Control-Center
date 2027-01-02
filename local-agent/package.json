@@ -9,10 +9,15 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/main.js",
     "test": "vitest run",
+    "test:native": "node --test desktop/tests/*.test.mjs connected/agy-rewrite.test.mjs release/work-controls.test.mjs",
     "test:watch": "vitest",
+    "test:privacy": ".venv/bin/python -m unittest discover -s tests/privacy",
+    "test:live": ".venv/bin/python tests/privacy/live_stack_smoke.py",
     "typecheck": "tsc --noEmit",
+    "benchmark": "tsx src/benchmarks/run-benchmarks.ts",
     "db:view": "node -e \"import('node:sqlite').then(({DatabaseSync})=>{const db=new DatabaseSync('data/agent-queue.db');const rows=db.prepare('SELECT event_id, event_type, severity, status, retry_count, created_at FROM event_queue ORDER BY created_at DESC').all();console.table(rows);db.close();})\"",
-    "setup:hooks": "bash integrations/claude-code/installer/setup-claude-hooks.sh"
+    "setup:hooks": "bash integrations/claude-code/installer/setup-claude-hooks.sh",
+    "private-file": ".venv/bin/python src/privacy/private_file.py"
   },
   "keywords": [
     "privacy",
@@ -26,6 +31,7 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@babel/parser": "7.29.15",
     "dotenv": "^18.0.9",
     "fastify": "^5.12.8",
     "pino": "^10.4.0",

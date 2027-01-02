@@ -69,6 +69,10 @@ export class ConfigService {
     return this.config.LOCAL_WEBHOOK_TOKEN === DEV_DEFAULT_WEBHOOK_TOKEN;
   }
 
+  public get allowInsecureLocalDev(): boolean {
+    return this.config.ALLOW_INSECURE_LOCAL_DEV;
+  }
+
   public get maxBodyBytes(): number {
     return this.config.MAX_BODY_BYTES;
   }

@@ -1,0 +1,10 @@
+Package: privacy-first-agent
+Version: 1.0.0~preview1
+Architecture: amd64
+Section: utils
+Priority: optional
+Maintainer: Privacy First Agent <maintainer@example.invalid>
+Depends: libc6 (>= 2.28), libstdc++6, libgcc-s1, zenity, python3, python3-gi, gir1.2-secret-1, gnome-keyring, util-linux
+Description: Privacy First local monitoring agent (preview)
+ Pair this Ubuntu workstation to a Privacy Control Center workspace.
+ Includes Node.js. Does not install tool hooks or enable autostart.

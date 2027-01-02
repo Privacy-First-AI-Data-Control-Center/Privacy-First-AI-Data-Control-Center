@@ -1,0 +1,303 @@
+{
+  "split": "test",
+  "limit": null,
+  "machine": {
+    "cpu": "AMD Ryzen 7 5700U with Radeon Graphics",
+    "python": "3.12.13",
+    "workers": 5
+  },
+  "model_latency_ms": {
+    "documents": 300,
+    "median_characters": 523,
+    "p50": 103.6,
+    "p95": 432.1,
+    "p99": 652.9
+  },
+  "windows": {
+    "count": 17360,
+    "macro_f1": 0.8908856529887864,
+    "micro_f1": 0.9007969934555823,
+    "per_category": {
+      "SECRET_KEY": {
+        "precision": 0.7452402538531279,
+        "recall": 0.8277945619335347,
+        "support": 993,
+        "f1": 0.7843511450381679
+      },
+      "PASSWORD": {
+        "precision": 0.8134001252348153,
+        "recall": 0.9579646017699115,
+        "support": 1356,
+        "f1": 0.8797832712495767
+      },
+      "AUTH_TOKEN": {
+        "precision": 0.8197424892703863,
+        "recall": 0.9502487562189055,
+        "support": 201,
+        "f1": 0.8801843317972351
+      },
+      "PRIVATE_KEY": {
+        "precision": 0.8561151079136691,
+        "recall": 0.5862068965517241,
+        "support": 203,
+        "f1": 0.6959064327485378
+      },
+      "PERSON": {
+        "precision": 0.8453683442742523,
+        "recall": 0.8314662546217096,
+        "support": 18121,
+        "f1": 0.8383596705987091
+      },
+      "EMAIL": {
+        "precision": 0.9823080016083635,
+        "recall": 0.9872701555869873,
+        "support": 4949,
+        "f1": 0.9847828277738587
+      },
+      "PHONE": {
+        "precision": 0.9676855895196507,
+        "recall": 0.9854728728135191,
+        "support": 3373,
+        "f1": 0.9764982373678027
+      },
+      "FINANCIAL_ID": {
+        "precision": 0.9237887860642352,
+        "recall": 0.9285909712722298,
+        "support": 3655,
+        "f1": 0.9261836539773501
+      },
+      "GOV_ID": {
+        "precision": 0.9128706817487007,
+        "recall": 0.9576651699807569,
+        "support": 3118,
+        "f1": 0.9347315698857411
+      },
+      "NETWORK_ID": {
+        "precision": 0.9332344213649851,
+        "recall": 0.9797507788161994,
+        "support": 642,
+        "f1": 0.9559270516717326
+      },
+      "LOCATION": {
+        "precision": 0.9314060719096466,
+        "recall": 0.9549559120365452,
+        "support": 9413,
+        "f1": 0.9430339907679396
+      }
+    }
+  },
+  "documents": {
+    "count": 11890,
+    "model_only": {
+      "documents_sent": 11890,
+      "documents_stopped": {},
+      "entities_in_stopped_documents": 0,
+      "entities_sent": 45842,
+      "fully_masked": 0.9626,
+      "partly_masked": 0.0099,
+      "not_masked": 0.0275,
+      "non_sensitive_characters_masked": 0.0034,
+      "documents_without_entities": 1209,
+      "of_those_with_any_mask": 114,
+      "per_category": {
+        "SECRET_KEY": {
+          "entities": 983,
+          "fully_masked": 0.8464,
+          "partly_masked": 0.0458
+        },
+        "PASSWORD": {
+          "entities": 1356,
+          "fully_masked": 0.9897,
+          "partly_masked": 0.0037
+        },
+        "AUTH_TOKEN": {
+          "entities": 193,
+          "fully_masked": 0.9637,
+          "partly_masked": 0.0259
+        },
+        "PRIVATE_KEY": {
+          "entities": 39,
+          "fully_masked": 0.359,
+          "partly_masked": 0.641
+        },
+        "PERSON": {
+          "entities": 18121,
+          "fully_masked": 0.9407,
+          "partly_masked": 0.0102
+        },
+        "EMAIL": {
+          "entities": 4949,
+          "fully_masked": 0.9909,
+          "partly_masked": 0.0065
+        },
+        "PHONE": {
+          "entities": 3373,
+          "fully_masked": 0.9905,
+          "partly_masked": 0.0039
+        },
+        "FINANCIAL_ID": {
+          "entities": 3655,
+          "fully_masked": 0.9863,
+          "partly_masked": 0.0025
+        },
+        "GOV_ID": {
+          "entities": 3118,
+          "fully_masked": 0.9901,
+          "partly_masked": 0.0029
+        },
+        "NETWORK_ID": {
+          "entities": 642,
+          "fully_masked": 0.9875,
+          "partly_masked": 0.0016
+        },
+        "LOCATION": {
+          "entities": 9413,
+          "fully_masked": 0.9707,
+          "partly_masked": 0.0133
+        }
+      }
+    },
+    "rules_only": {
+      "documents_sent": 11889,
+      "documents_stopped": {
+        "Other": 1
+      },
+      "entities_in_stopped_documents": 1,
+      "entities_sent": 45841,
+      "fully_masked": 0.1343,
+      "partly_masked": 0.003,
+      "not_masked": 0.8627,
+      "non_sensitive_characters_masked": 0.0409,
+      "documents_without_entities": 1209,
+      "of_those_with_any_mask": 327,
+      "per_category": {
+        "SECRET_KEY": {
+          "entities": 983,
+          "fully_masked": 0.5727,
+          "partly_masked": 0.0153
+        },
+        "PASSWORD": {
+          "entities": 1356,
+          "fully_masked": 0.0575,
+          "partly_masked": 0.0
+        },
+        "AUTH_TOKEN": {
+          "entities": 192,
+          "fully_masked": 0.2344,
+          "partly_masked": 0.25
+        },
+        "PRIVATE_KEY": {
+          "entities": 39,
+          "fully_masked": 0.6923,
+          "partly_masked": 0.2308
+        },
+        "PERSON": {
+          "entities": 18121,
+          "fully_masked": 0.0005,
+          "partly_masked": 0.0001
+        },
+        "EMAIL": {
+          "entities": 4949,
+          "fully_masked": 0.9822,
+          "partly_masked": 0.0129
+        },
+        "PHONE": {
+          "entities": 3373,
+          "fully_masked": 0.1672,
+          "partly_masked": 0.0003
+        },
+        "FINANCIAL_ID": {
+          "entities": 3655,
+          "fully_masked": 0.0008,
+          "partly_masked": 0.0
+        },
+        "GOV_ID": {
+          "entities": 3118,
+          "fully_masked": 0.0,
+          "partly_masked": 0.0
+        },
+        "NETWORK_ID": {
+          "entities": 642,
+          "fully_masked": 0.0047,
+          "partly_masked": 0.0
+        },
+        "LOCATION": {
+          "entities": 9413,
+          "fully_masked": 0.0004,
+          "partly_masked": 0.0
+        }
+      }
+    },
+    "deployed_pipeline": {
+      "documents_sent": 11889,
+      "documents_stopped": {
+        "Other": 1
+      },
+      "entities_in_stopped_documents": 1,
+      "entities_sent": 45841,
+      "fully_masked": 0.9653,
+      "partly_masked": 0.0086,
+      "not_masked": 0.0261,
+      "non_sensitive_characters_masked": 0.0434,
+      "documents_without_entities": 1209,
+      "of_those_with_any_mask": 398,
+      "per_category": {
+        "SECRET_KEY": {
+          "entities": 983,
+          "fully_masked": 0.9298,
+          "partly_masked": 0.0183
+        },
+        "PASSWORD": {
+          "entities": 1356,
+          "fully_masked": 0.9904,
+          "partly_masked": 0.0029
+        },
+        "AUTH_TOKEN": {
+          "entities": 192,
+          "fully_masked": 0.9844,
+          "partly_masked": 0.0052
+        },
+        "PRIVATE_KEY": {
+          "entities": 39,
+          "fully_masked": 0.8974,
+          "partly_masked": 0.1026
+        },
+        "PERSON": {
+          "entities": 18121,
+          "fully_masked": 0.9407,
+          "partly_masked": 0.0102
+        },
+        "EMAIL": {
+          "entities": 4949,
+          "fully_masked": 0.9915,
+          "partly_masked": 0.0059
+        },
+        "PHONE": {
+          "entities": 3373,
+          "fully_masked": 0.9932,
+          "partly_masked": 0.0033
+        },
+        "FINANCIAL_ID": {
+          "entities": 3655,
+          "fully_masked": 0.9866,
+          "partly_masked": 0.0025
+        },
+        "GOV_ID": {
+          "entities": 3118,
+          "fully_masked": 0.9901,
+          "partly_masked": 0.0029
+        },
+        "NETWORK_ID": {
+          "entities": 642,
+          "fully_masked": 0.9875,
+          "partly_masked": 0.0016
+        },
+        "LOCATION": {
+          "entities": 9413,
+          "fully_masked": 0.9709,
+          "partly_masked": 0.0133
+        }
+      }
+    }
+  }
+}

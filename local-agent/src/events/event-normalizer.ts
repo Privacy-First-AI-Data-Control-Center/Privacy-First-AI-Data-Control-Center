@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { MappedClaudeCodeEvent } from '../connectors/claude-code/event-mapper.js';
-import type { RedactionOutcome } from '../security/redaction.service.js';
+import type { SensitiveRuleId } from '../security/redaction.service.js';
+import { projectSafeMetadata, type SafeEventMetadata } from './event-allowlist.js';
 import {
   EVENT_SCHEMA_VERSION,
   type NormalizedAgentEvent,
@@ -9,6 +10,7 @@ import {
 
 export interface NormalizerOptions {
   deviceId?: string;
+  queueScope?: string;
 }
 
 /**
@@ -21,6 +23,8 @@ export function computeDedupeKey(event: MappedClaudeCodeEvent, deviceId: string)
     event.connectorSlug,
     event.hookEventName,
     event.eventType,
+    event.metadata.policyDecision,
+    event.metadata.policyVersion,
     event.sessionId ?? 'no-session',
     // If Claude Code provides a unique tool_use_id, use it with hookEventName for exact deduplication;
     // otherwise fall back to eventId so distinct invocations without tool_use_id remain unique.
@@ -35,25 +39,37 @@ export function computeDedupeKey(event: MappedClaudeCodeEvent, deviceId: string)
 export class EventNormalizer {
   private readonly deviceId: string;
 
-  constructor(options: NormalizerOptions = {}) {
+  constructor(private readonly options: NormalizerOptions = {}) {
     this.deviceId = options.deviceId ?? 'local-unregistered-device';
   }
 
   public toNormalizedAgentEvent(
     mappedEvent: MappedClaudeCodeEvent,
-    redactionOutcome: RedactionOutcome<{
+    redactionSummary: {
       summary: string;
-      workingDirectory: string | null;
-      metadata: Record<string, unknown>;
-    }>,
+      metadata: SafeEventMetadata;
+      applied: boolean;
+      matchedRules: SensitiveRuleId[];
+      redactedCount: number;
+    },
   ): NormalizedAgentEvent {
     const dedupeKey = computeDedupeKey(mappedEvent, this.deviceId);
+
+    const safeMetadata = projectSafeMetadata({
+      ...redactionSummary.metadata,
+      hookEventName: mappedEvent.hookEventName,
+      toolName: mappedEvent.toolName,
+      toolUseId: null,
+      permissionMode: null,
+      redactionCount: redactionSummary.redactedCount,
+    });
 
     const candidate: NormalizedAgentEvent = {
       eventId: mappedEvent.eventId,
       dedupeKey,
       schemaVersion: EVENT_SCHEMA_VERSION,
       source: {
+        queueScope: this.options.queueScope,
         integration: mappedEvent.connectorSlug,
         connectorVersion: mappedEvent.connectorVersion,
         deviceId: this.deviceId,
@@ -64,19 +80,13 @@ export class EventNormalizer {
       occurredAt: mappedEvent.occurredAt,
       confidence: mappedEvent.confidence,
       severity: mappedEvent.severity,
-      summary: redactionOutcome.data.summary,
-      correlationId: mappedEvent.sessionId,
-      metadata: {
-        ...redactionOutcome.data.metadata,
-        hookEventName: mappedEvent.hookEventName,
-        toolName: mappedEvent.toolName,
-        toolUseId: mappedEvent.toolUseId,
-        workingDirectory: redactionOutcome.data.workingDirectory,
-      },
+      summary: redactionSummary.summary,
+      correlationId: this.options.queueScope ? null : mappedEvent.sessionId,
+      metadata: safeMetadata,
       redaction: {
-        applied: redactionOutcome.applied,
-        rules: redactionOutcome.matchedRules,
-        redactedCount: redactionOutcome.redactedCount,
+        applied: redactionSummary.applied,
+        rules: redactionSummary.matchedRules,
+        redactedCount: redactionSummary.redactedCount,
       },
     };
 

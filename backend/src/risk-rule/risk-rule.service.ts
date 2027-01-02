@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { RiskRule } from './entities/risk-rule.entity.js';
-import { Repository } from 'typeorm/browser/repository/Repository.js';
+import { Repository } from 'typeorm';
 import { CreateRiskRuleDto } from './dto/create-risk-rule.dto.js';
 import { QueryRiskRuleDto } from './dto/query-risk-rule.dto.js';
 import { UpdateRiskRuleDto } from './dto/update-risk-rule.dto.js';

@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+app=/opt/privacy-first-agent/resources/app
+exec "$app/bin/node" "$app/desktop/project-cli.mjs" "$@"

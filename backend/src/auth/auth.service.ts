@@ -4,12 +4,39 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { LoginDto } from './dto/login.dto.js';
-import { UserService } from '../user/user.service.js';
 import { JwtService } from '@nestjs/jwt';
+import * as bcrypt from 'bcrypt';
+import { LoginDto } from './dto/login.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { ResetPasswordDto } from './dto/reset-password.dto.js';
-import * as bcrypt from 'bcrypt';
+import { UserService, type SafeUserProfile } from '../user/user.service.js';
+import { Role } from '../user/enum/role.js';
+import type { AccountStatus } from '../user/enum/account-status.js';
+
+export interface AuthLoginResponse {
+  accessToken: string;
+  refreshToken: string;
+  user: {
+    id: number;
+    email: string;
+    username: string;
+    displayName: string;
+    role: Role;
+    accountStatus: AccountStatus;
+  };
+}
+
+export interface AuthRegisterResponse {
+  success: true;
+  message: string;
+  user: {
+    id: number;
+    email: string;
+    username: string;
+    displayName: string;
+    role: Role;
+  };
+}
 
 @Injectable()
 export class AuthService {
@@ -21,42 +48,82 @@ export class AuthService {
     private readonly jwtService: JwtService,
   ) {}
 
-  async login(login: LoginDto): Promise<any> {
-    try {
-      const user = await this.userService.getUserById(login.userId);
-      if (user != null) {
-        if (await bcrypt.compare(login.password, user.passwordHash)) {
-          const payload = {
-            id: user.id,
-            username: user.username,
-            email: user.email,
-            role: user.role,
-          };
-
-          const accessToken = this.jwtService.sign(payload);
-          const refreshToken = this.jwtService.sign(
-            { ...payload, tokenType: 'refresh' },
-            { expiresIn: '7d' },
-          );
-
-          return {
-            accessToken,
-            refreshToken,
-          };
-        } else {
-          return 'Incorrect Password';
-        }
-      } else {
-        return `User with id ${login.userId} not found`;
-      }
-    } catch {
-      throw new BadRequestException('Something went wrong');
+  async login(login: LoginDto): Promise<AuthLoginResponse> {
+    const user = await this.userService.getUserById(login.userId);
+    if (!user) {
+      throw new UnauthorizedException('Invalid credentials');
     }
+
+    const isPasswordValid = await bcrypt.compare(login.password, user.passwordHash);
+    if (!isPasswordValid) {
+      throw new UnauthorizedException('Invalid credentials');
+    }
+
+    const payload = {
+      id: user.id,
+      username: user.username,
+      email: user.email,
+      role: user.role,
+    };
+
+    const accessToken = this.jwtService.sign(payload);
+    const refreshToken = this.jwtService.sign(
+      { ...payload, tokenType: 'refresh' },
+      { expiresIn: '7d' },
+    );
+
+    if (typeof this.userService.recordLastLogin === 'function') {
+      await this.userService.recordLastLogin(user.id).catch(() => undefined);
+    }
+
+    return {
+      accessToken,
+      refreshToken,
+      user: {
+        id: user.id,
+        email: user.email,
+        username: user.username,
+        displayName: user.displayName,
+        role: user.role,
+        accountStatus: user.accountStatus,
+      },
+    };
   }
 
-  async registration(registerDto: RegisterDto): Promise<string> {
-    registerDto.passwordHash = await bcrypt.hash(registerDto.passwordHash, 10);
-    return await this.userService.createUser({ ...registerDto });
+  async registration(registerDto: RegisterDto): Promise<AuthRegisterResponse> {
+    const rawPassword = registerDto.password ?? registerDto.passwordHash;
+    if (!rawPassword || rawPassword.length < 6) {
+      throw new BadRequestException('Password must be at least 6 characters');
+    }
+
+    const hashedPassword = await bcrypt.hash(rawPassword, 10);
+    const createdUser = await this.userService.createUser({
+      email: registerDto.email,
+      username: registerDto.username,
+      displayName: registerDto.displayName,
+      passwordHash: hashedPassword,
+      role: registerDto.role ?? Role.MEMBER,
+    });
+
+    return {
+      success: true,
+      message: 'User registered successfully',
+      user: {
+        id: createdUser.id,
+        email: createdUser.email,
+        username: createdUser.username,
+        displayName: createdUser.displayName,
+        role: createdUser.role,
+      },
+    };
+  }
+
+  async getMe(userId: number): Promise<SafeUserProfile> {
+    const profile = await this.userService.getSafeProfile(userId);
+    if (!profile) {
+      throw new NotFoundException('User not found');
+    }
+    return profile;
   }
 
   async refreshToken(token?: string): Promise<{ accessToken: string; refreshToken: string }> {
@@ -68,38 +135,51 @@ export class AuthService {
       throw new UnauthorizedException('Token has been revoked');
     }
 
+    let decoded: {
+      id: number;
+      iat?: number;
+      tokenType?: string;
+    };
+
     try {
-      const decoded = this.jwtService.verify(token);
-
-      if (this.isTokenBlacklisted(token, decoded.id, decoded.iat)) {
-        throw new UnauthorizedException('Session has been terminated');
-      }
-
-      const user = await this.userService.getProfile(decoded.id.toString());
-      if (!user) {
-        throw new UnauthorizedException('User not found');
-      }
-
-      const payload = {
-        id: user.id,
-        username: user.username,
-        email: user.email,
-        role: user.role,
-      };
-
-      const newAccessToken = this.jwtService.sign(payload);
-      const newRefreshToken = this.jwtService.sign(
-        { ...payload, tokenType: 'refresh' },
-        { expiresIn: '7d' },
-      );
-
-      return {
-        accessToken: newAccessToken,
-        refreshToken: newRefreshToken,
-      };
+      decoded = this.jwtService.verify(token);
     } catch {
       throw new UnauthorizedException('Invalid or expired refresh token');
     }
+
+    if (decoded.tokenType !== 'refresh') {
+      throw new UnauthorizedException('Invalid refresh token type');
+    }
+
+    if (this.isTokenBlacklisted(token, decoded.id, decoded.iat)) {
+      throw new UnauthorizedException('Session has been terminated');
+    }
+
+    const user = await this.userService.getProfile(decoded.id);
+    if (!user) {
+      throw new UnauthorizedException('User not found');
+    }
+
+    // Rotate and immediately revoke the consumed refresh token to prevent replay
+    this.blacklistedTokens.add(token);
+
+    const payload = {
+      id: user.id,
+      username: user.username,
+      email: user.email,
+      role: user.role,
+    };
+
+    const newAccessToken = this.jwtService.sign(payload);
+    const newRefreshToken = this.jwtService.sign(
+      { ...payload, tokenType: 'refresh' },
+      { expiresIn: '7d' },
+    );
+
+    return {
+      accessToken: newAccessToken,
+      refreshToken: newRefreshToken,
+    };
   }
 
   async logout(userId: number, token?: string): Promise<{ success: boolean; message: string }> {
@@ -152,7 +232,7 @@ export class AuthService {
         throw new BadRequestException('Invalid token type for password reset');
       }
 
-      const user = await this.userService.getProfile(decoded.id.toString());
+      const user = await this.userService.getProfile(decoded.id);
       if (!user) {
         throw new NotFoundException('User not found');
       }
@@ -170,7 +250,7 @@ export class AuthService {
         success: true,
         message: 'Password has been reset successfully',
       };
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (
         err instanceof BadRequestException ||
         err instanceof NotFoundException ||

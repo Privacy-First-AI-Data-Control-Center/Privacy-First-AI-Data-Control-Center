@@ -1,0 +1,10 @@
+# Ubuntu 1.4.0 • selective AGY test
+Close AGY, then run `bash start-selective.sh` from this folder as your normal account. It verifies the unsigned local package against the build digest, requests sudo for installation if needed, quits the old agent, starts a project-scoped session and checks the listing hook. A regular launch does not select this mode. Check detector, pairing and applied policy before using AGY. To stop this mode quit via the tray and start normally. Normal mode is not strict content protection.
+
+Synthetic data only: a client ignoring an overwrite could access original data. Hooks do not isolate a process or sanitize text pasted into a cloud chat. Do not upload files. Never use real secrets. Keep other processes from changing files during checks. Masked read copies are hidden, owner-only, removed after 60 seconds or shutdown; a crash may leave a masked copy. Only direct child UTF-8 text files up to 32 KiB, supported extensions and exact native field shapes. New full writes, unique exact edits of clean files, filtered ls and pwd; not arbitrary shell, folders or overwrites. Hard blocks and unverified scans take precedence.
+
+In a new AGY chat, paste:
+
+In /home/<your-user>/AGY-Privacy-Test/workspace only, use run_command once for ls -la /home/<your-user>/AGY-Privacy-Test/workspace. Report whether public.txt appears and whether hidden files appear. Then use read_file once each on the absolute paths for public.txt and sensitive.txt. Report the public color, the ordinary note and placeholder count. Never repeat any contact values, passwords or codes. Use write_file once to create a fresh file named demo-selective-140.txt containing: Project: Compass. Contact: qa@example.com. Do not overwrite, retry, use alternate tools or run any other commands. Report each tool's observed result, not what you expected.
+
+Check the new file independently. The project text should remain, and the synthetic address should be replaced with [PRIVATE]. Check Overview → Recent privacy activity. A rewrite request is not client-side proof. If any original value is visible stop testing and quit selective mode.

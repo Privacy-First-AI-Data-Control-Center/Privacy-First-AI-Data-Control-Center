@@ -62,18 +62,24 @@ export class EnforcementActionService {
             throw new BadRequestException();
         }
     }
-    async reportResult(dto: ReportEnforcementResultDto):Promise<EnforcementAction>{
+    async reportResult(
+        dto: ReportEnforcementResultDto,
+        workspaceId?: number,
+    ): Promise<EnforcementAction> {
         const decision = await this.policyDecisionRepo.findOne({
-            where:{id:Number(dto.policyDecisionId)},
+            where: {
+                id: Number(dto.policyDecisionId),
+                ...(workspaceId !== undefined && { event: { workspace: { id: workspaceId } } }),
+            },
         });
-        if(!decision){
+        if (!decision) {
             throw new NotFoundException('Policy decision not Found');
         }
         const action = this.actionRepo.create({
-            policyDecision:decision,
-            actionType:dto.actionType,
-            outcome:dto.outcome,
-            evidence:dto.evidence??{},
+            policyDecision: decision,
+            actionType: dto.actionType,
+            outcome: dto.outcome,
+            evidence: dto.evidence ?? {},
         });
         return await this.actionRepo.save(action);
     }

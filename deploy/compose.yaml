@@ -1,0 +1,109 @@
+x-service: &service
+  restart: unless-stopped
+  logging: {driver: none}
+
+x-check: &check
+  interval: 10s
+  timeout: 5s
+  retries: 6
+
+services:
+  init:
+    image: postgres:16-alpine
+    network_mode: none
+    entrypoint: [sh, /init.sh]
+    volumes:
+      - ./init.sh:/init.sh:ro
+      - admin:/keys/admin
+      - password:/keys/password
+      - signing:/keys/signing
+  db:
+    <<: *service
+    image: postgres:16-alpine
+    depends_on:
+      init: {condition: service_completed_successfully}
+    environment:
+      POSTGRES_DB: privacy
+      POSTGRES_PASSWORD_FILE: /keys/admin/value
+    volumes:
+      - admin:/keys/admin:ro
+      - password:/keys/password:ro
+      - database:/var/lib/postgresql/data
+      - ./role.sh:/docker-entrypoint-initdb.d/role.sh:ro
+    networks: [storage]
+    healthcheck:
+      <<: *check
+      test: ['CMD-SHELL', 'PGPASSWORD=$$(cat /keys/password/value) psql -h 127.0.0.1 -U privacy -d privacy -tAc "SELECT 1" | grep -qx 1']
+  api:
+    <<: *service
+    build:
+      context: ..
+      dockerfile: deploy/api.Dockerfile
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PFAI_TRUST_EDGE: 'true'
+      PORT: '3000'
+      CORS_ORIGINS: ${STACK_ORIGIN:?use stack}
+      TYPEORM_MIGRATIONS_RUN: 'true'
+      TYPEORM_SYNCHRONIZE: 'false'
+    volumes:
+      - password:/keys/password:ro
+      - signing:/keys/signing:ro
+      - exports:/app/exports
+    networks: [storage, application]
+    healthcheck:
+      <<: *check
+      start_period: 60s
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:3000/api/v1/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+  ui:
+    <<: *service
+    build:
+      context: ..
+      dockerfile: deploy/web.Dockerfile
+      target: ui
+    networks: [application]
+    healthcheck:
+      <<: *check
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:3000/guide').then(r=>process.exit(r.ok?0:1))"]
+  web:
+    <<: *service
+    build:
+      context: ..
+      dockerfile: deploy/web.Dockerfile
+      target: web
+    depends_on:
+      ui: {condition: service_healthy}
+      api: {condition: service_healthy}
+    networks: [application, ingress]
+    healthcheck:
+      <<: *check
+      test: ['CMD', 'wget', '-qO', '/dev/null', 'http://127.0.0.1/guide']
+  edge:
+    <<: *service
+    image: caddy:2-alpine
+    depends_on:
+      web: {condition: service_healthy}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - config:/config
+    networks: [ingress]
+    healthcheck:
+      <<: *check
+      test: ['CMD', 'wget', '-qO', '/dev/null', 'http://127.0.0.1:9000/ready']
+
+networks:
+  storage: {internal: true}
+  application: {internal: true}
+  ingress: {}
+volumes:
+  database: {}
+  exports: {}
+  certificates: {}
+  config: {}
+  admin: {}
+  password: {}
+  signing: {}

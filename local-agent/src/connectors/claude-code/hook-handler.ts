@@ -1,5 +1,8 @@
+import type {Report} from '../../events/model-audit.js';
 import { randomUUID } from 'node:crypto';
+import { DEFAULT_MAX_CHARS } from '../../privacy/detection/detector.interface.js';
 import { z } from 'zod';
+import { projectSafeMetadata } from '../../events/event-allowlist.js';
 import { EventProcessor } from '../../events/event-processor.js';
 import type { PolicyEvaluationResult } from '../../policy/policy-engine.service.js';
 import { ClaudeCodeConnectorService } from './connector.service.js';
@@ -37,6 +40,7 @@ export const ClaudeCodeHookPayloadSchema = z
     transcript_path: z.string().trim().max(2048).optional(),
     cwd: z.string().trim().max(2048).optional(),
     permission_mode: z.string().trim().max(128).optional(),
+    nativeTool: z.enum(['run_command','write_file','edit_file','read_file']).optional(),
     tool_name: z.string().trim().min(1).max(256).optional(),
     tool_use_id: z.string().trim().max(256).optional(),
     tool_input: z.record(z.string(), z.unknown()).optional(),
@@ -84,45 +88,85 @@ export interface HookReceiptResult {
 export interface ClaudeCodeHookHandlerOptions {
   connectorService?: ClaudeCodeConnectorService;
   eventProcessor?: EventProcessor;
+  managed?: boolean;
 }
 
 export class ClaudeCodeHookHandler {
   private readonly connectorService: ClaudeCodeConnectorService;
   private readonly eventProcessor: EventProcessor;
 
-  constructor(options: ClaudeCodeHookHandlerOptions = {}) {
+  constructor(private readonly options: ClaudeCodeHookHandlerOptions = {}) {
     this.connectorService =
       options.connectorService ?? new ClaudeCodeConnectorService();
     this.eventProcessor = options.eventProcessor ?? new EventProcessor();
+  }
+
+  public contentCategories(text:string):string[] {
+    return [...this.eventProcessor.inspectRules({content:text}),
+      ...this.eventProcessor.getPrivacyPipeline().inspect({text,fieldKind:'tool_argument'}).detections.map(d=>d.category)];
+  }
+
+  public contentSensitive(text:string):boolean {
+    return this.eventProcessor.inspectRules({content:text}).length>0 ||
+      this.eventProcessor.getPrivacyPipeline().inspect({text,fieldKind:'tool_argument'}).detections.length>0;
+  }
+
+  public inspectionContext(payload: ClaudeCodeHookPayload, connector: ConnectorSlug) {
+    if (payload.hook_event_name !== 'PreToolUse') return {};
+    const input = payload.tool_input ?? {};
+    // Mirror PrivacyPipeline.inspectObject limits rather than accepting a partial scan.
+    let strings = 0;
+    function withinBounds(node: unknown, depth: number): boolean {
+      if (depth > 8) return false;
+      if (typeof node === 'string') return ++strings <= 128;
+      if (node && typeof node === 'object') return Object.values(node).every(v => withinBounds(v, depth + 1));
+      return true;
+    }
+    if (this.options.managed && (!withinBounds(input, 0) || JSON.stringify(input).length > DEFAULT_MAX_CHARS)) {
+      return { incomplete: true };
+    }
+    const { eventType } = this.connectorService.normalizeHookPayload(payload, connector);
+    const inspection = this.eventProcessor.getPrivacyPipeline().inspectObject(input);
+    const fallback = this.eventProcessor.inspectRules(input);
+    const detectedCategories = [...inspection.categories, ...fallback];
+    if (detectedCategories.includes('EMAIL_ADDRESS')) detectedCategories.push('EMAIL');
+    return { eventType, detectedCategories };
   }
 
   public async handleHookPayload(
     payload: ClaudeCodeHookPayload,
     connectorSlug: ConnectorSlug = 'claude-code',
     policyEvaluation?: PolicyEvaluationResult,
+    audit?:Report,
   ): Promise<HookReceiptResult> {
     const receiptId = randomUUID();
     const receivedAt = new Date().toISOString();
     const mappedEvent = this.connectorService.normalizeHookPayload(payload, connectorSlug);
 
-    if (policyEvaluation && (policyEvaluation.decision === 'BLOCK' || policyEvaluation.decision === 'WARN')) {
-      mappedEvent.metadata = {
+    if (policyEvaluation && payload.hook_event_name === 'PreToolUse') {
+      const deny = policyEvaluation.decision === 'BLOCK' || policyEvaluation.decision === 'REQUIRE_APPROVAL';
+      mappedEvent.metadata = projectSafeMetadata({
         ...mappedEvent.metadata,
         policyDecision: policyEvaluation.decision,
         policyId: policyEvaluation.policyId,
         policyVersionId: policyEvaluation.policyVersionId,
-        policyName: policyEvaluation.policyName,
+        policyVersion: policyEvaluation.policyVersion,
+        enforcement: policyEvaluation.monitorOnly ? 'monitor_only' : deny ? 'deny_requested' :
+          policyEvaluation.decision === 'REDACT' ? 'rewrite_requested' : 'not_attempted',
         ruleId: policyEvaluation.ruleId,
-        policyReason: policyEvaluation.reason,
-        matchedValue: policyEvaluation.matchedValue,
-      };
-      if (policyEvaluation.decision === 'BLOCK') {
+        reasonCode: policyEvaluation.reasonCode,
+      });
+      if (
+        policyEvaluation.decision === 'BLOCK' ||
+        policyEvaluation.decision === 'REQUIRE_APPROVAL'
+      ) {
         mappedEvent.severity = 'high';
       }
     }
 
+    if(audit)mappedEvent.metadata=projectSafeMetadata({...mappedEvent.metadata,...audit});
     const { normalizedEvent, queueResult } =
-      this.eventProcessor.processMappedEvent(mappedEvent);
+      this.eventProcessor.processMappedEvent(mappedEvent, payload);
 
     return {
       status: 'accepted',
@@ -131,7 +175,7 @@ export class ClaudeCodeHookHandler {
       dedupeKey: queueResult.dedupeKey,
       queued: queueResult.enqueued,
       duplicate: queueResult.duplicate,
-      redacted: normalizedEvent.redaction.applied,
+      redacted: this.options.managed ? false : normalizedEvent.redaction.applied,
       connector: mappedEvent.connectorSlug,
       hookEventName: mappedEvent.hookEventName,
       eventType: mappedEvent.eventType,
@@ -139,7 +183,7 @@ export class ClaudeCodeHookHandler {
       severity: mappedEvent.severity,
       confidence: mappedEvent.confidence,
       toolName: mappedEvent.toolName,
-      sessionId: mappedEvent.sessionId,
+      sessionId: this.options.managed ? null : mappedEvent.sessionId,
       summary: normalizedEvent.summary,
       receivedAt,
     };

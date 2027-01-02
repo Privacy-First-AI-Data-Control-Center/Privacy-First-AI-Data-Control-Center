@@ -33,12 +33,29 @@ export const EnvSchema = z
       .string()
       .url('BACKEND_BASE_URL must be a valid URL')
       .refine(
-        (val) => val.startsWith('http://') || val.startsWith('https://'),
-        'BACKEND_BASE_URL must use http:// or https:// protocol',
+        (val) => {
+          if (!URL.canParse(val)) return false;
+          const url = new URL(val);
+          const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+          return !url.username && !url.password && !url.search && !url.hash &&
+            (url.protocol === 'https:' || (loopback && url.protocol === 'http:'));
+        },
+        'Use HTTPS or loopback HTTP without credentials, query or fragment',
       )
       .default('http://127.0.0.1:3001/api/v1'),
 
     LOCAL_WEBHOOK_TOKEN: z.string().trim().optional(),
+
+    ALLOW_INSECURE_LOCAL_DEV: z
+      .preprocess(
+        (val) => {
+          if (typeof val === 'boolean') return val;
+          if (typeof val === 'string') return val.trim().toLowerCase() === 'true';
+          return false;
+        },
+        z.boolean(),
+      )
+      .default(false),
 
     MAX_BODY_BYTES: z.coerce
       .number()
@@ -84,6 +101,14 @@ export const EnvSchema = z
     const rawToken = data.LOCAL_WEBHOOK_TOKEN;
 
     if (data.NODE_ENV === 'production') {
+      if (data.ALLOW_INSECURE_LOCAL_DEV) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['ALLOW_INSECURE_LOCAL_DEV'],
+          message: 'ALLOW_INSECURE_LOCAL_DEV cannot be enabled in production',
+        });
+        return z.NEVER;
+      }
       if (!rawToken || rawToken.length < 16) {
         ctx.addIssue({
           code: 'custom',
@@ -108,22 +133,44 @@ export const EnvSchema = z
       };
     }
 
-    const token =
-      rawToken && rawToken.length > 0 ? rawToken : DEV_DEFAULT_WEBHOOK_TOKEN;
-
-    if (token.length < 16) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['LOCAL_WEBHOOK_TOKEN'],
-        message: 'LOCAL_WEBHOOK_TOKEN must be at least 16 characters',
-      });
-      return z.NEVER;
+    if (rawToken && rawToken.length > 0) {
+      if (rawToken.length < 16) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['LOCAL_WEBHOOK_TOKEN'],
+          message: 'LOCAL_WEBHOOK_TOKEN must be at least 16 characters',
+        });
+        return z.NEVER;
+      }
+      if (rawToken === DEV_DEFAULT_WEBHOOK_TOKEN && !data.ALLOW_INSECURE_LOCAL_DEV) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['LOCAL_WEBHOOK_TOKEN'],
+          message:
+            'Default development token requires explicit ALLOW_INSECURE_LOCAL_DEV=true in development mode',
+        });
+        return z.NEVER;
+      }
+      return {
+        ...data,
+        LOCAL_WEBHOOK_TOKEN: rawToken,
+      };
     }
 
-    return {
-      ...data,
-      LOCAL_WEBHOOK_TOKEN: token,
-    };
+    if (data.NODE_ENV === 'development' && data.ALLOW_INSECURE_LOCAL_DEV) {
+      return {
+        ...data,
+        LOCAL_WEBHOOK_TOKEN: DEV_DEFAULT_WEBHOOK_TOKEN,
+      };
+    }
+
+    ctx.addIssue({
+      code: 'custom',
+      path: ['LOCAL_WEBHOOK_TOKEN'],
+      message:
+        'LOCAL_WEBHOOK_TOKEN is required (min 16 chars). Generate one with `node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'hex\'))"` or explicitly set ALLOW_INSECURE_LOCAL_DEV=true in development.',
+    });
+    return z.NEVER;
   });
 
 export type AppEnv = z.output<typeof EnvSchema>;

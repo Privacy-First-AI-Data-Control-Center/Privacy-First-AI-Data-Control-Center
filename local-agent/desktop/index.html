@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; base-uri 'none'; form-action 'none'"
+    />
+    <title>Privacy First Agent</title>
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="ui.js"></script>
+  </head>
+  <body>
+    <header>
+      <strong>Privacy First <small id="version"></small></strong><span id="status">Starting…</span>
+    </header>
+    <main>
+      <p id="origin"></p>
+      <section id="agySettings" hidden>
+        <h2>Antigravity</h2>
+        <p id="hookSummary" role="status"></p>
+        <p id="last-check" hidden></p>
+        <button id="hookToggle" class="primary">Check hook</button>
+        <button id="scopeToggle">Work mode</button>
+        <p>Normal and Moderate return filtered folder searches. Strict limits discovery to the protected project. Restart AGY only after turning its hook on or off.</p>
+        <details id="local-rules" hidden>
+          <summary>Folder &amp; command blocks <small>This computer only</small></summary>
+          <fieldset id="read-project">
+            <legend>Scanned reads · project or computer</legend>
+            <p id="rule-current" style="overflow-wrap:anywhere">No additional project selected</p>
+            <button type="button" id="rule-computer" disabled>Allow computer reads…</button>
+            <button type="button" id="rule-project" disabled>Choose project…</button>
+            <button type="button" id="rule-clearProject" disabled>Remove access</button>
+            <p>Moderate: allow scanned reads across Home and eligible drives until removed. Or choose one project for this session in Normal or Moderate. Text up to 32 KiB per file. No extra writes. Strict stays project-only.</p>
+          </fieldset>
+          <p>Check what Antigravity must not access. Unchecking removes your local block, not workspace protections.</p>
+          <fieldset id="rule-options" disabled>
+            <legend>Block folders and everything inside</legend>
+            <div id="rule-folders" class="rule-grid"></div>
+            <button type="button" id="rule-choose">+ Choose folders…</button>
+            <h3>Block commands and file actions</h3>
+            <div class="rule-grid" id="rule-commands">
+              <label><input type="checkbox" id="block-ls" value="ls"> List folders · ls</label>
+              <label><input type="checkbox" id="block-find" value="find"> Search folders · find</label>
+              <label><input type="checkbox" id="block-pwd" value="pwd"> Show location · pwd</label>
+              <label><input type="checkbox" id="block-terminal" value="terminal"> All terminal commands</label>
+              <label><input type="checkbox" id="block-read" value="read"> Read files</label>
+              <label><input type="checkbox" id="block-write" value="write"> Create files</label>
+              <label><input type="checkbox" id="block-edit" value="edit"> Edit files</label>
+            </div>
+            <p>Applies to supported AGY hook requests, not your own terminal. Other shell programs are not enabled here.</p>
+            <button type="button" id="rule-save" class="primary" disabled>Apply blocks</button>
+          </fieldset>
+          <button type="button" id="rule-refresh">Reload saved rules</button>
+          <p id="rule-feedback" role="status" aria-live="polite"></p>
+        </details>
+      </section>
+      <div role="alert" id="error" hidden></div>
+      <div role="status" id="message" hidden></div>
+      <section id="welcome" hidden>
+        <h1>Connect this computer</h1>
+        <p>
+          Sign in on your phone or in your browser. After approval your workspace receives this
+          computer’s tool inventory, health and supported event metadata. You choose which tools get
+          hooks.
+        </p>
+        <button class="primary" id="connect">Connect</button>
+        <details>
+          <summary>Advanced recovery</summary>
+          <label
+            >One-time enrollment code
+            <input type="password" id="code" autocomplete="off" maxlength="76"
+          /></label>
+          <button id="manual">Use code</button>
+        </details>
+      </section>
+      <section id="pair" hidden>
+        <h1>Confirm this computer</h1>
+        <div class="columns">
+          <img id="qr" alt="Pairing QR code" width="238" height="238" />
+          <div>
+            <p>
+              Scan with your phone. Check the computer name and phrase before approving in your
+              workspace.
+            </p>
+            <strong id="name"></strong>
+            <h2 id="phrase"></h2>
+            <p id="expires"></p>
+            <button id="browser" class="primary">Use this browser</button>
+            <button id="cancel">Cancel</button>
+          </div>
+        </div>
+      </section>
+      <section id="dashboard" hidden>
+        <h1 id="workspace"></h1>
+        <dl id="facts"></dl>
+        <button id="refresh">Sync now</button>
+      </section>
+      <section id="mode-panel" hidden>
+        <h2>Protection mode</h2>
+        <strong id="mode-status" role="status"></strong>
+        <p id="mode-detail"></p>
+        <div class="mode-fields">
+          <label>Applies to
+            <select id="mode-tool">
+              <option value="">This device</option>
+              <option value="antigravity">Antigravity</option>
+              <option value="claude-code">Claude Code</option>
+              <option value="gemini-cli">Gemini CLI</option>
+              <option value="cursor">Cursor</option>
+              <option value="codex">Codex CLI</option>
+            </select>
+          </label>
+          <label>Mode
+            <select id="mode-choice">
+              <option value="normal">Normal</option>
+              <option value="moderate">Moderate</option>
+              <option value="strict">Strict</option>
+              <option value="">Clear preference</option>
+            </select>
+          </label>
+          <label>Duration
+            <select id="mode-duration">
+              <option value="">Until cleared</option>
+              <option value="15">15 minutes</option>
+              <option value="60">1 hour</option>
+              <option value="480">8 hours</option>
+            </select>
+          </label>
+        </div>
+        <button id="protection" class="primary">Apply mode</button>
+        <p>Tool preferences take priority on this device. Workspace minimums and rules still apply.
+           Active means this agent acknowledged its policy. Hook coverage depends on the client.</p>
+      </section>
+      <section id="vault" hidden>
+        <details id="vault-panel">
+          <summary>Local vault · this computer only</summary>
+          <p>Copy references instead of values. Each service request needs your confirmation.</p>
+          <button id="vault-refresh">Refresh references</button>
+          <p id="vault-status" role="status"></p>
+          <fieldset id="vault-controls" hidden>
+            <legend>Saved references</legend>
+            <div id="vault-items"></div>
+            <label>Register a secret
+              <input type="password" id="vault-value" autocomplete="off" spellcheck="false" maxlength="8192" />
+            </label>
+            <button id="vault-put" class="primary">Save locally</button>
+            <h3>Local document viewer</h3>
+            <label>Paste masked text only. Use only email, phone, person or location references. Secret references cannot be restored.
+              <textarea id="vault-text" rows="4" autocomplete="off" spellcheck="false" maxlength="100000"></textarea>
+            </label>
+            <button id="vault-restore">Reveal for 30 seconds…</button>
+          </fieldset>
+          <button id="vault-clear">Clear inputs and viewer</button>
+          <pre id="vault-output" hidden></pre>
+        </details>
+      </section>
+      <section id="setup" hidden>
+        <h2>Choose tools</h2>
+        <p>
+          Configuration is not proof of prevention. Monitoring only records activity. Test the
+          client separately before relying on enforcement.
+        </p>
+        <div id="tools"></div>
+        <button id="preview" class="primary">Preview setup or repair</button>
+        <button id="test">Test selected</button>
+        <pre id="changes" hidden></pre>
+        <button id="configure" class="primary" hidden>Configure selected</button>
+      </section>
+      <section>
+        <label><input id="login" type="checkbox" /> Launch at login in the background</label>
+        <p>
+          Closing this window keeps the agent running. Quit stops the listener; installed hooks may
+          refuse actions while it’s offline. Reopen from the tray or app launcher.
+        </p>
+        <button id="repair">Repair agent</button> <button id="disconnect">Disconnect…</button>
+        <button id="quit">Quit agent…</button>
+      </section>
+    </main>
+  </body>
+</html>

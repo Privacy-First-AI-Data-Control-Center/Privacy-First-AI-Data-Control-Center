@@ -1,11 +1,20 @@
-import { IsInt, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { IsInt, IsNotEmpty, IsOptional, IsString, MinLength } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class CompleteEnrollmentDto {
-  @ApiProperty({ description: 'ID of the enrolled device', example: 1 })
-  @IsInt()
+  @ApiProperty({
+    description: 'One-time short-lived enrollment code issued by a workspace administrator',
+    example: 'pfai_enroll_9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c',
+  })
+  @IsString()
   @IsNotEmpty()
-  deviceId: number;
+  @MinLength(16)
+  enrollmentToken: string;
+
+  @ApiPropertyOptional({ description: 'Optional numeric device ID (validated against enrollment code)', example: 1 })
+  @IsInt()
+  @IsOptional()
+  deviceId?: number;
 
   @ApiProperty({ description: 'Unique agent installation identifier', example: 'inst-1234-abcd' })
   @IsString()
@@ -17,6 +26,11 @@ export class CompleteEnrollmentDto {
   @IsNotEmpty()
   agentVersion: string;
 
+  @ApiPropertyOptional({ description: 'Human-readable device display name', example: 'dev-workstation' })
+  @IsString()
+  @IsOptional()
+  deviceName?: string;
+
   @ApiPropertyOptional({ description: 'Platform OS type', example: 'linux' })
   @IsString()
   @IsOptional()
@@ -27,8 +41,13 @@ export class CompleteEnrollmentDto {
   @IsOptional()
   osVersion?: string;
 
-  @ApiPropertyOptional({ description: 'Machine hostname', example: 'dev-box' })
+  @ApiPropertyOptional({ description: 'Machine hostname or hostname hash', example: 'dev-box' })
   @IsString()
   @IsOptional()
   hostName?: string;
+
+  @ApiPropertyOptional({ description: 'SHA-256 hash of local hostname' })
+  @IsString()
+  @IsOptional()
+  hostnameHash?: string;
 }

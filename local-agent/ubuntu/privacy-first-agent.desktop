@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Privacy First Agent
+Comment=Connect this PC to your Privacy Control Center
+Exec=/opt/privacy-first-agent/start
+Icon=privacy-first-agent
+Terminal=false
+Categories=Utility;Security;
+Actions=Forget;
+
+[Desktop Action Forget]
+Name=Forget Privacy First Pairing
+Exec=/opt/privacy-first-agent/start --forget

@@ -162,11 +162,13 @@ describe('Stages 6 & 7: Diagnostics, Queue Reliability & Full End-to-End Pipelin
       credentialRevoked: false,
     });
 
-    // Step 4: Verify the payload sent to NestJS has the secret redacted and never leaked
+    // Step 4: Verify the payload sent to NestJS contains allowlisted metadata and ZERO raw secrets/commands/paths
     expect(receivedBatchPayload).not.toBeNull();
     const serializedBatch = JSON.stringify(receivedBatchPayload);
     expect(serializedBatch).not.toContain('ghp_1234567890abcdefghijklmnopqrstuv');
-    expect(serializedBatch).toContain('[REDACTED:GITHUB_TOKEN]');
+    expect(serializedBatch).not.toContain('https://api.github.com/user');
+    expect(serializedBatch).not.toContain('/home/shohag-rana/workspace');
+    expect(serializedBatch).toContain('GITHUB_TOKEN');
 
     // Step 5: Verify SQLite queue now shows 0 pending and 1 delivered
     const healthAfterFlush = (await server.inject({ method: 'GET', url: '/health' })).json();

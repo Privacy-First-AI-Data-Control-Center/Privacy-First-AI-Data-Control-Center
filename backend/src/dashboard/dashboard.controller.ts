@@ -37,13 +37,13 @@ export class DashboardController {
   }
 
   @Get('/alerts')
-  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER)
+  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
   async getAlerts(@Param('workspaceId', ParseIntPipe) workspaceId: number){
     return await this.dashboardService.getAlert(workspaceId);
   }
 
   @Get('/policy-performance')
-  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER)
+  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
   async getPolicyPerformance(@Param('workspaceId', ParseIntPipe) workspaceId: number){
     return await this.dashboardService.getPolicyPerformance(workspaceId);
   }

@@ -1,0 +1,24 @@
+{
+    admin off
+    log {
+        output discard
+    }
+}
+
+{$SITE} {
+    header {
+        Referrer-Policy no-referrer
+        X-Content-Type-Options nosniff
+        X-Frame-Options DENY
+        -Server
+    }
+    reverse_proxy web:80 {
+        header_up X-Real-IP {remote_host}
+    }
+}
+
+http://:9000 {
+    bind 127.0.0.1
+    rewrite * /api/v1/health/ready
+    reverse_proxy web:80
+}

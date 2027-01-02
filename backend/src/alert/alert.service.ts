@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { Logger, BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { Alerts } from './entities/alerts.entity.js';
@@ -43,7 +43,7 @@ export class AlertService {
           const saved= await this.alertRepo.save(alert);
           await this.addHistory(alert.id,AlertHistoryKind.CREATED,actorUserId)
 
-          this.notificationService.notifyCreated(saved);
+          void this.notificationService.notifyCreated(saved).catch(() => Logger.warn('Alert delivery unavailable'));
           await this.auditService.log({
           workspaceId: workspaceId,  actorUserId: actorUserId,
          actorType: actorUserId ? ActorType.USER : ActorType.SYSTEM,
@@ -165,7 +165,7 @@ async resolveAlert(workspaceId: number, alertId: number, actorUserId: number, no
     await this.alertRepo.save(alert);
     await this.addHistory(alert.id, AlertHistoryKind.RESOLVED, actorUserId, note);
 
-    this.notificationService.notifyStatusChanged(alert, actorUserId);
+    void this.notificationService.notifyStatusChanged(alert, actorUserId).catch(() => Logger.warn('Alert delivery unavailable'));
 
     await this.auditService.log({
     workspaceId: workspaceId,
@@ -190,7 +190,7 @@ async reopenAlert(workspaceId: number, alertId: number, actorUserId: number, not
     await this.alertRepo.save(alert);
     await this.addHistory(alert.id, AlertHistoryKind.REOPENED, actorUserId, note);
 
-    this.notificationService.notifyStatusChanged(alert, actorUserId);
+    void this.notificationService.notifyStatusChanged(alert, actorUserId).catch(() => Logger.warn('Alert delivery unavailable'));
     await this.auditService.log({
     workspaceId: workspaceId,
     actorUserId: actorUserId,
@@ -242,7 +242,7 @@ async assignAlert(workspaceId: number, alertId: number, assignAlertDto: AssignAl
     metadata: { assignedUserId: assignId }
     });
 
-     this.notificationService.notifyAssigned(alert,actorUserId)
+     void this.notificationService.notifyAssigned(alert,actorUserId).catch(() => Logger.warn('Alert delivery unavailable'));
 
      if(assignId!=null)
      {

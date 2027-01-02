@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Get,
   HttpCode,
   HttpStatus,
   Post,
@@ -8,12 +9,17 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
-import { AuthService } from './auth.service.js';
+import {
+  AuthService,
+  type AuthLoginResponse,
+  type AuthRegisterResponse,
+} from './auth.service.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { RefreshTokenDto } from './dto/refresh-token.dto.js';
 import { ResetPasswordDto } from './dto/reset-password.dto.js';
 import { JwtGuard } from './jwtGuard.guard.js';
+import type { SafeUserProfile } from '../user/user.service.js';
 
 @ApiTags('Authentication (Member 1)')
 @Controller('auth')
@@ -22,16 +28,27 @@ export class AuthController {
 
   @ApiOperation({ summary: 'Authenticate and issue access/refresh tokens' })
   @ApiResponse({ status: 200, description: 'User authenticated successfully' })
+  @ApiResponse({ status: 401, description: 'Invalid credentials' })
+  @HttpCode(HttpStatus.OK)
   @Post('login')
-  async login(@Body() login: LoginDto): Promise<any> {
+  async login(@Body() login: LoginDto): Promise<AuthLoginResponse> {
     return await this.authService.login(login);
   }
 
   @ApiOperation({ summary: 'Create a new user account' })
   @ApiResponse({ status: 201, description: 'User registered successfully' })
   @Post('register')
-  async registration(@Body() registerDto: RegisterDto): Promise<string> {
-    return this.authService.registration(registerDto);
+  async registration(@Body() registerDto: RegisterDto): Promise<AuthRegisterResponse> {
+    return await this.authService.registration(registerDto);
+  }
+
+  @ApiOperation({ summary: 'Return the currently authenticated user profile' })
+  @ApiResponse({ status: 200, description: 'Current user profile returned' })
+  @ApiResponse({ status: 401, description: 'Unauthorized' })
+  @UseGuards(JwtGuard)
+  @Get('me')
+  async getMe(@Req() req: { user: { id: number } }): Promise<SafeUserProfile> {
+    return await this.authService.getMe(req.user.id);
   }
 
   @ApiOperation({ summary: 'Issue a new access token using a refresh token' })

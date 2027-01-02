@@ -1,6 +1,6 @@
-import { PartialType } from "@nestjs/mapped-types";
-import { CreatePolicyRuleDto } from "./create-policy-rule.dto.js";
+import { PartialType } from '@nestjs/mapped-types';
+import { CreatePolicyRuleDto } from './create-policy-rule.dto.js';
 
-export class updatePolicyRuleDto extends PartialType(CreatePolicyRuleDto){
-    
-}
+export class UpdatePolicyRuleDto extends PartialType(CreatePolicyRuleDto) {}
+
+export { UpdatePolicyRuleDto as updatePolicyRuleDto };
