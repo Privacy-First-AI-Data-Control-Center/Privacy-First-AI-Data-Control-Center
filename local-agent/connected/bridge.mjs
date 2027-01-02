@@ -37,6 +37,7 @@ try {
   } = data;
   const message = JSON.stringify({
     id,
+    ...(id === 'antigravity' && phase === undefined ? { detailed: true } : {}),
     probe: phase === 'probe',
     post: phase === 'post',
     data: {

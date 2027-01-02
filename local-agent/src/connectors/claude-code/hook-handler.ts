@@ -40,6 +40,7 @@ export const ClaudeCodeHookPayloadSchema = z
     transcript_path: z.string().trim().max(2048).optional(),
     cwd: z.string().trim().max(2048).optional(),
     permission_mode: z.string().trim().max(128).optional(),
+    nativeTool: z.enum(['run_command','write_file','edit_file','read_file']).optional(),
     tool_name: z.string().trim().min(1).max(256).optional(),
     tool_use_id: z.string().trim().max(256).optional(),
     tool_input: z.record(z.string(), z.unknown()).optional(),
@@ -98,6 +99,11 @@ export class ClaudeCodeHookHandler {
     this.connectorService =
       options.connectorService ?? new ClaudeCodeConnectorService();
     this.eventProcessor = options.eventProcessor ?? new EventProcessor();
+  }
+
+  public contentCategories(text:string):string[] {
+    return [...this.eventProcessor.inspectRules({content:text}),
+      ...this.eventProcessor.getPrivacyPipeline().inspect({text,fieldKind:'tool_argument'}).detections.map(d=>d.category)];
   }
 
   public contentSensitive(text:string):boolean {

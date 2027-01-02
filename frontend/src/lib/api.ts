@@ -84,7 +84,7 @@ const ACCESS_TOKEN_KEY = 'pcc.session.accessToken';
 const REFRESH_TOKEN_KEY = 'pcc.session.refreshToken';
 
 export const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL || '/api/v1'
+  import.meta.env?.VITE_API_BASE_URL || '/api/v1'
 ).replace(/\/+$/, '');
 
 export class ApiError extends Error {
@@ -410,6 +410,11 @@ export const apiClient = {
         method: 'POST',
       }),
 
+    resetPassword: (payload: { token: string; newPassword: string }) =>
+      request<{ success: boolean }>('/auth/reset-password', {
+        method: 'POST', auth: false, body: payload,
+      }),
+
     logoutAll: () =>
       request<{ success: boolean; message: string } | string>('/auth/logout-all', {
         method: 'POST',
@@ -425,6 +430,8 @@ export const apiClient = {
         throw err;
       }
     },
+
+    deleteAccount: () => request<string>('/user/me', { method: 'DELETE' }),
 
     updateProfile: (payload: UpdateUserRequest) =>
       request<string | User>('/user/me', {
@@ -853,6 +860,11 @@ export const apiClient = {
 
   /* ---------------------------------- Reports ---------------------------------- */
   reports: {
+    get: (w:number, id:number) => request<Report>(`/workspaces/${w}/reports/${id}`),
+    update: (w:number, id:number, body:CreateReportRequest) =>
+      request<Report>(`/workspaces/${w}/reports/${id}`, {method:'PATCH',body}),
+    remove: (w:number, id:number) => request<unknown>(`/workspaces/${w}/reports/${id}`, {method:'DELETE'}),
+    getRun: (w:number, id:number, run:number) => request<ReportRun>(`/workspaces/${w}/reports/${id}/runs/${run}`),
     list: (workspaceId: number) =>
       request<Report[]>(`/workspaces/${workspaceId}/reports`),
     create: (workspaceId: number, payload: CreateReportRequest) =>

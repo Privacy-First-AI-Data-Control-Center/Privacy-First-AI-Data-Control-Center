@@ -4,6 +4,8 @@
 !frontend/tsconfig*.json
 !frontend/src/**
 !frontend/index.html
+!frontend/next.config.mjs
+!frontend/postcss.config.mjs
 !frontend/vite.config.ts
 !frontend/vitest.config.ts
 !frontend/public/**

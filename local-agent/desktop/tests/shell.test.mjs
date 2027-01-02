@@ -187,3 +187,39 @@ test('vault page uses memory-only storage; hide invalidates pending approval', a
   assert.ok(prompted && result.cancelled);
   assert.equal(child.action, 'boot');
 });
+
+test('rule changes require a visible local frame and native confirmation before reaching the worker',async()=>{
+ const {win,electron,child}=await shell();
+ const sender=win.webContents;sender.mainFrame={url:new URL('../index.html',import.meta.url).href};
+ const event={sender,senderFrame:sender.mainFrame};const calls=[];
+ const invoke=electron.ipcMain.rules;assert.equal(typeof invoke,'function');
+ child.send=({action,data})=>{calls.push(action);setImmediate(()=>child.emit('message',{rules:{revision:1,folders:[],commands:[]}}));};
+ const save={op:'save',rules:{revision:0,folders:[],commands:['find']}};
+ let response=0;
+ electron.dialog.showMessageBox=async(_,opts)=>{assert.equal(opts.defaultId,0);return {response};};
+ await invoke(event,save);response=1;await invoke({...event,senderFrame:{}},save);
+ win.hide();await invoke(event,save);win.show();assert.deepEqual(calls,[]);
+ const result=await invoke(event,save);assert.equal(result.revision,1);assert.deepEqual(calls,['rules']);
+ electron.dialog.showOpenDialog=async(_,opts)=>{assert.ok(opts.properties.includes('openDirectory'));return {filePaths:['/qa/Example']};};
+ assert.equal((await invoke(event,{op:'choose'})).folders[0],'/qa/Example');
+});
+
+test('tray shows pending policy and sends a floor constrained device selection to worker',async()=>{
+  const {tray,child,win,electron}=await shell();
+  const actions=[];
+  child.send=({action,data})=>{
+    actions.push([action,data]);
+    setImmediate(()=>child.emit('message',{connection:'Online',tools:[],port:1,acknowledged:false,
+      protection:{mode:'moderate',minimum:'moderate'}}));
+  };
+  const sender=win.webContents;
+  sender.mainFrame={url:new URL('../index.html',import.meta.url).href};
+  electron.ipcMain.emit('action',{sender,senderFrame:sender.mainFrame},'refresh');
+  await settle();await settle();
+  const entry=tray.menu.find(item=>item.submenu);
+  assert.match(entry?.label??'',/Pending · Moderate/);
+  assert.equal(entry.submenu.find(item=>item.label==='Normal').enabled,false);
+  entry.submenu.find(item=>item.label==='Strict').click();
+  await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(actions.at(-1))),['protection',{mode:'strict',minutes:null,tool:null}]);
+});

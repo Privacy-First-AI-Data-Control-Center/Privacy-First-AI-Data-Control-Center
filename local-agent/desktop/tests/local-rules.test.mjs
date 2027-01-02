@@ -1,0 +1,32 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {JSDOM} from 'jsdom';
+test('the in-window block checklist keeps edits on refresh, supports the picker and sends only explicit changes',async t=>{
+ const source=f=>readFileSync(new URL('../'+f,import.meta.url),'utf8');
+ const {window}=new JSDOM(source('index.html'),{runScripts:'outside-only'});t.after(()=>window.close());
+ const el=id=>window.document.getElementById(id);let update;
+ const calls=[];let state={revision:2,folders:['/qa/Work'],commands:['find'],choices:['/qa/Documents']};
+ window.agent={listen:fn=>update=fn,send:()=>assert.fail('wrong IPC channel')};
+ window.localRules={invoke:async data=>{
+  calls.push(data);if(data.op==='choose')return {folders:['/qa/Other']};
+  if(data.op==='save')state={...state,...data.rules,revision:3};
+  return state;
+ }};
+ window.eval(source('ui.js'));
+ const live={hookState:'on',port:1,connection:'Online',tools:[],localControls:true};update(live);
+ assert.ok(el('local-rules'));el('local-rules').open=true;
+ await new Promise(r=>setTimeout(r,20));
+ assert.equal(el('block-find').checked,true);
+ el('block-ls').click();update(live);
+ assert.equal(el('block-ls').checked,true);
+ const boxes=()=>[...el('rule-folders').querySelectorAll('input')];
+ assert.equal(boxes().length,2);boxes().find(x=>x.checked).click();
+ el('rule-choose').click();await new Promise(r=>setImmediate(r));
+ assert.equal(boxes().length,3);assert.equal(calls.some(x=>x.op==='save'),false);
+ el('rule-save').click();await new Promise(r=>setImmediate(r));
+ const data=JSON.parse(JSON.stringify(calls.at(-1)));
+ assert.equal(data.op,'save');assert.deepEqual(data.rules.folders,['/qa/Other']);
+ assert.equal(data.rules.revision,2);assert.deepEqual(data.rules.commands.sort(),['find','ls']);
+ assert.match(el('rule-feedback').textContent,/Saved/);
+});

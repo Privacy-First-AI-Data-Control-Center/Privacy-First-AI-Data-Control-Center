@@ -520,6 +520,12 @@ it('vault integration: scoped typed read/write, no refs in events and readable s
   const refs=new Map<string,string>();
   const vault={put:(kind:string,value:string)=>{const id=kind+value;if(!refs.has(id))refs.set(id,`[[PRIVATE_${kind}_${String(refs.size+1).padStart(32,'a')}]]`);return refs.get(id)!}};
   await start('7',false,false,scanner,false,root,true,vault);await sync();await scanner.warm();
+  const op = (command:string)=>writeHook({command,CommandLine:command,Cwd:root},'Bash');
+  const reference='[[PRIVATE_SECRET_KEY_'+'a'.repeat(32)+']]';
+  const approved = await op(`pf-use github-profile ${reference}`);
+  expect(approved.status).toBe('rewrite_requested');
+  expect(approved.agyOverwrite.CommandLine).toMatch(/^\/usr\/bin\/python3 -I -S \/opt\/privacy-first-agent\/resources\/app\/desktop\/pf_use.py github-profile [a-f0-9]{12}$/);
+  for(const bad of ['pf-use custom abcdef012345;id','pf-use https://example.invalid abcdef012345','pf-use custom [[PRIVATE_PASSWORD_'+'b'.repeat(32)+']]']) expect((await op(bad)).status).toBe('blocked');
   const read=(Path:string)=>writeHook({file_path:Path,Path},'Read');
   const legacy=join(root,'multiple.txt');writeFileSync(legacy,'Name: [PRIVATE] [PRIVATE]\nEmail: [PRIVATE]\nPhone: [PRIVATE]\nPassword: [PRIVATE]');
   expect((await read(legacy)).status).toBe('accepted');

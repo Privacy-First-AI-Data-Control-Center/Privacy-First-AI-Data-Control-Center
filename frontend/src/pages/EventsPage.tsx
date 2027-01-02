@@ -1,5 +1,6 @@
 import { signals as enforcementSignals, ActivityScope, PrivacyActivity, field, formatAttributeValue } from '../components/PrivacyActivity';
 import {useLocation} from 'react-router-dom';
+import { usePagedFilters } from '../hooks/usePagedFilters';
 import {toolNames} from '../lib/tools';
 import {useRefresh} from '../lib/live';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -88,8 +89,6 @@ function toIsoBoundary(dateValue: string, boundary: 'start' | 'end'): string | u
 interface EventFilters {
   severity: '' | Severity;
   eventType: string;
-  tool:string;
-  outcome:string;
   deviceId: string;
   from: string;
   to: string;
@@ -98,7 +97,7 @@ interface EventFilters {
 const DEFAULT_FILTERS: EventFilters = {
   severity: '',
   eventType: '',
-  tool:'',outcome:'',deviceId: '',
+  deviceId: '',
   from: '',
   to: '',
 };
@@ -113,14 +112,27 @@ interface EventDetailState {
 }
 
 export function EventsPage() {
+  const { activeWorkspaceId } = useWorkspace();
+  return <WorkspaceEvents key={activeWorkspaceId} />;
+}
+
+function WorkspaceEvents() {
   const { activeWorkspace, activeWorkspaceId, activeRole } = useWorkspace();
 
-  const drill=useLocation().state;
-  const [filters, setFilters] = useState<EventFilters>(()=>drill?.workspace===activeWorkspaceId && drill?.device != null ?{...DEFAULT_FILTERS,deviceId:String(drill.device),tool:String(drill.tool ?? '')}:DEFAULT_FILTERS);
-  const [page, setPage] = useState<number>(1);
+  const drill = useLocation().state;
+  const fromDevice = drill?.workspace === activeWorkspaceId && drill?.device != null;
+  const { draft, setDraft, filters, apply, page, setPage } = usePagedFilters<EventFilters>(() =>
+    fromDevice ? { ...DEFAULT_FILTERS, deviceId: String(drill.device) } : DEFAULT_FILTERS,
+  );
+  const [tool, setTool] = useState(() => fromDevice ? String(drill.tool ?? '') : '');
+  const [outcome, setOutcome] = useState('');
   const [reloadCounter, setReloadCounter] = useState<number>(0);
 
-  const [events, setEvents] = useState<TelemetryEvent[]>([]);
+  const [rows, setRows] = useState<TelemetryEvent[]>([]);
+  const events = useMemo(() => rows.filter(row =>
+    (!tool || field(row, 'connector') === tool) &&
+    (!outcome || ['policyDecision', 'outcome', 'phase', 'enforcement'].some(key => field(row, key) === outcome)),
+  ), [rows, tool, outcome]);
   const [meta, setMeta] = useState({
     total: 0,
     page: 1,
@@ -172,7 +184,7 @@ export function EventsPage() {
   // Fetch paginated events + statistics whenever workspace, filters, page, or refresh changes
   useEffect(() => {
     if (!activeWorkspaceId) {
-      setEvents([]);
+      setRows([]);
       setStats(null);
       setError(null);
       return;
@@ -224,10 +236,10 @@ export function EventsPage() {
           if (!Array.isArray(payload?.data)) throw new Error();
           const rows = payload.data;
           setStale(!navigator.onLine);
-          setEvents(rows.filter(row=>(!filters.tool||field(row, 'connector')===filters.tool)&&(!filters.outcome||[field(row,'policyDecision'),field(row,'outcome'),field(row,'phase'),field(row,'enforcement')].includes(filters.outcome))));
+          setRows(rows);
         }catch{
           if(cancelled)return;
-          setEvents([]);setError('Unable to verify activity details. Reconnect and refresh.');
+          setRows([]);setError('Unable to verify activity details. Reconnect and refresh.');
         }
         setMeta({
           total: payload?.meta?.total ?? 0,
@@ -236,7 +248,7 @@ export function EventsPage() {
           totalPages: Math.max(1, payload?.meta?.totalPages ?? 1),
         });
       } else {
-        setEvents([]);
+        setRows([]);
         setError(
           getApiErrorMessage(eventsRes.reason, 'Failed to load sanitized telemetry events.'),
         );
@@ -256,13 +268,15 @@ export function EventsPage() {
   }, [activeWorkspaceId, filters, page, reloadCounter]);
 
   const updateFilter = <K extends keyof EventFilters>(key: K, value: EventFilters[K]) => {
-    setFilters((prev) => ({ ...prev, [key]: value }));
-    setPage(1);
+    const next = { ...draft, [key]: value };
+    if (key === 'deviceId' || key === 'eventType') setDraft(next);
+    else apply(next);
   };
 
   const handleResetFilters = () => {
-    setFilters(DEFAULT_FILTERS);
-    setPage(1);
+    setTool('');
+    setOutcome('');
+    apply(DEFAULT_FILTERS);
   };
 
   const handleRefresh = () => {
@@ -325,13 +339,13 @@ export function EventsPage() {
   const hasActiveFilters = useMemo(
     () =>
       Boolean(
-        filters.tool || filters.outcome || filters.severity ||
+        tool || outcome || filters.severity ||
           filters.eventType.trim() ||
           filters.deviceId.trim() ||
           filters.from ||
           filters.to,
       ),
-    [filters],
+    [filters, tool, outcome],
   );
 
   if (!activeWorkspaceId || !activeWorkspace) {
@@ -445,7 +459,7 @@ export function EventsPage() {
               <button
                 type="button"
                 onClick={handleResetFilters}
-                disabled={!hasActiveFilters}
+                disabled={!hasActiveFilters && draft === filters}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
@@ -473,8 +487,8 @@ export function EventsPage() {
             Filter Telemetry · Tool and outcome filter the current page
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            <label className="text-xs">Outcome or decision<select aria-label="Outcome or decision" className="block w-full rounded border bg-white p-2" value={filters.outcome} onChange={e=>updateFilter('outcome',e.target.value)}><option value="">Any outcome</option>{['BLOCK','REQUIRE_APPROVAL','REDACT','WARN','ALLOW','pre_execution','completed','failed','success','failure','pending',...Object.keys(enforcementSignals)].map(value=><option key={value}>{value}</option>)}</select></label>
-            <label className="text-xs">AI tool<select aria-label="AI tool" className="block w-full rounded border bg-white p-2" value={filters.tool} onChange={e=>updateFilter('tool',e.target.value)}><option value="">All tools</option>{Object.entries(toolNames).map(([id,name])=><option value={id} key={id}>{name}</option>)}</select></label>
+            <label className="text-xs">Outcome or decision<select aria-label="Outcome or decision" className="block w-full rounded border bg-white p-2" value={outcome} onChange={e => setOutcome(e.target.value)}><option value="">Any outcome</option>{['BLOCK','REQUIRE_APPROVAL','REDACT','WARN','ALLOW','pre_execution','completed','failed','success','failure','pending',...Object.keys(enforcementSignals)].map(value=><option key={value}>{value}</option>)}</select></label>
+            <label className="text-xs">AI tool<select aria-label="AI tool" className="block w-full rounded border bg-white p-2" value={tool} onChange={e => setTool(e.target.value)}><option value="">All tools</option>{Object.entries(toolNames).map(([id,name])=><option value={id} key={id}>{name}</option>)}</select></label>
             <div>
               <label
                 htmlFor="events-filter-severity"
@@ -485,7 +499,7 @@ export function EventsPage() {
               <select
                 id="events-filter-severity"
                 aria-label="Severity"
-                value={filters.severity}
+                value={draft.severity}
                 onChange={(e) =>
                   updateFilter('severity', e.target.value as '' | Severity)
                 }
@@ -511,7 +525,7 @@ export function EventsPage() {
                 id="events-filter-type"
                 type="text"
                 list="workspace-event-types-list"
-                value={filters.eventType}
+                value={draft.eventType}
                 onChange={(e) => updateFilter('eventType', e.target.value)}
                 placeholder="e.g., ai.tool.read"
                 className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
@@ -537,7 +551,7 @@ export function EventsPage() {
               <input
                 id="events-filter-device"
                 type="text"
-                value={filters.deviceId}
+                value={draft.deviceId}
                 onChange={(e) => updateFilter('deviceId', e.target.value)}
                 placeholder="e.g., dev-01"
                 className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
@@ -554,7 +568,7 @@ export function EventsPage() {
               <input
                 id="events-filter-from"
                 type="date"
-                value={filters.from}
+                value={draft.from}
                 onChange={(e) => updateFilter('from', e.target.value)}
                 className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
               />
@@ -570,7 +584,7 @@ export function EventsPage() {
               <input
                 id="events-filter-to"
                 type="date"
-                value={filters.to}
+                value={draft.to}
                 onChange={(e) => updateFilter('to', e.target.value)}
                 className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
               />
@@ -591,11 +605,12 @@ export function EventsPage() {
             </div>
           )}
 
+          {(loading || refreshing) && <p role="status" className="px-5 py-2 text-xs">Loading events…</p>}
           {loading ? (
             <div className="p-5">
-              <TableSkeleton rows={6} />
+              <div aria-hidden="true"><TableSkeleton rows={6} /></div>
             </div>
-          ) : !error && events.length === 0 ? (
+          ) : !error && !refreshing && events.length === 0 ? (
             <div className="p-5">
               <EmptyState
                 icon={<Activity className="h-5 w-5" />}
@@ -668,19 +683,19 @@ export function EventsPage() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                disabled={meta.page <= 1}
+                disabled={refreshing || meta.page <= 1}
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
                 Previous
               </button>
-              <span className="px-1 font-mono text-[11px] text-slate-500">
+              <span aria-live="polite" className="px-1 font-mono text-[11px] text-slate-500">
                 Page {meta.page} / {meta.totalPages}
               </span>
               <button
                 type="button"
-                disabled={meta.page >= meta.totalPages}
+                disabled={refreshing || meta.page >= meta.totalPages}
                 onClick={() => setPage((p) => Math.min(meta.totalPages, p + 1))}
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
               >

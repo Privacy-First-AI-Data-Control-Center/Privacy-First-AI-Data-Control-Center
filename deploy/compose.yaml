@@ -58,17 +58,29 @@ services:
       <<: *check
       start_period: 60s
       test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:3000/api/v1/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+  ui:
+    <<: *service
+    build:
+      context: ..
+      dockerfile: deploy/web.Dockerfile
+      target: ui
+    networks: [application]
+    healthcheck:
+      <<: *check
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:3000/guide').then(r=>process.exit(r.ok?0:1))"]
   web:
     <<: *service
     build:
       context: ..
       dockerfile: deploy/web.Dockerfile
+      target: web
     depends_on:
+      ui: {condition: service_healthy}
       api: {condition: service_healthy}
     networks: [application, ingress]
     healthcheck:
       <<: *check
-      test: ['CMD', 'wget', '-qO', '/dev/null', 'http://127.0.0.1/index.html']
+      test: ['CMD', 'wget', '-qO', '/dev/null', 'http://127.0.0.1/guide']
   edge:
     <<: *service
     image: caddy:2-alpine

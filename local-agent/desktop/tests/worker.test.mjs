@@ -62,6 +62,13 @@ test(
  assert.equal((await invoke('connect')).pairing.phrase,'ABCD-1234');
  const live=await invoke('tick');assert.equal(live.connection,'Online');
  assert.equal(live.tools.find(t=>t.id==='codex').state,'detected');
+ const initial=(await invoke('rules',{op:'list'})).rules;
+ assert.equal(initial.revision,0);
+ const dir=require('node:path').join(process.env.HOME,'Example');fs.mkdirSync(dir);
+ const saved=(await invoke('rules',{op:'save',rules:{revision:0,folders:[dir],commands:['ls']}})).rules;
+ assert.equal(saved.revision,1);assert.equal(saved.folders[0],dir);
+ assert.deepEqual((await invoke('rules',{op:'list'})).rules.commands,['ls']);
+ assert.equal(JSON.stringify(await invoke('refresh')).includes(dir),false);
  assert.match((await invoke('preview',['codex'])).preview,/codex/);
  const configured=await invoke('configure',['codex']);assert.equal(configured.tools.find(t=>t.id==='codex').state,'configured');
  assert.match(fs.readFileSync('.codex/hooks.json','utf8'),/bridge.mjs/);

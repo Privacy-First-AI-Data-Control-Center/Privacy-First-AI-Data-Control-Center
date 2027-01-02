@@ -7,9 +7,14 @@ import { toolNames } from '../lib/tools';
 
 export function ApprovalsPage() {
   const { activeWorkspace, activeRole } = useWorkspace();
-  const path = `/workspaces/${activeWorkspace?.id}/approvals`;
-  const manage = hasPermission(activeRole, 'devices:manage');
-  const { data, stale, refresh, checked } = useLive<Approval>(manage ? path : null, 5000);
+  if (!activeWorkspace || !hasPermission(activeRole, 'devices:manage'))
+    return <p>Approval decisions require an owner or administrator.</p>;
+  return <Inbox key={`${activeWorkspace.id}:${activeRole}`} workspaceId={activeWorkspace.id} name={activeWorkspace.name} />;
+}
+
+function Inbox({ workspaceId, name }: { workspaceId: number; name: string }) {
+  const path = `/workspaces/${workspaceId}/approvals`;
+  const { data, stale, refresh, checked, refreshing } = useLive<Approval>(path, 5000);
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState(false);
   const [decisions, setDecisions] = useState<Record<string, string>>({});
@@ -19,8 +24,8 @@ export function ApprovalsPage() {
   }, []);
   async function decide(row: Approval, approve: boolean) {
     if (
-      !manage ||
       busy ||
+      refreshing ||
       stale ||
       !navigator.onLine ||
       row.status !== 'pending' ||
@@ -33,22 +38,22 @@ export function ApprovalsPage() {
         `${path}/${encodeURIComponent(row.id)}/decision`,
         { method: 'POST', body: { approve } },
       );
+      if (result.status !== (approve ? 'approved' : 'denied')) throw new Error();
       setDecisions((prev) => ({ ...prev, [row.id]: result.status }));
     } catch {
       setDecisions((prev) => ({
         ...prev,
-        [row.id]: 'Not confirmed. Check status before retrying.',
+        [row.id]: 'unconfirmed',
       }));
     } finally {
       setBusy(false);
       refresh();
     }
   }
-  if (!manage) return <p>Approval decisions require an owner or administrator.</p>;
   return (
     <div className="space-y-3">
       <section className="phone-card">
-        <h2>Approval inbox · {activeWorkspace?.name}</h2>
+        <h2>Approval inbox · {name}</h2>
         <p>
           Compare the device, action and time with the prompt on your computer. Deny if unsure.
           Approval applies once to that action only. Expiry denies access. Nothing is executed
@@ -85,8 +90,12 @@ export function ApprovalsPage() {
                   ? 'Expired'
                   : row.status}
             </strong>
-            {decision && <p role="status">Decision: {decision}</p>}
-            {pending && !decision && (
+            {decision === 'unconfirmed' ? (
+              <p role="alert">Not confirmed. {pending && !refreshing && !stale
+                ? 'Still pending. Review the request before retrying.'
+                : 'Check the latest inbox status.'}</p>
+            ) : decision && <p role="status">Decision: {decision}</p>}
+            {pending && !refreshing && (!decision || decision === 'unconfirmed') && (
               <div className="flex flex-wrap gap-4">
                 <button disabled={busy || stale} onClick={() => void decide(row, true)}>
                   Approve once

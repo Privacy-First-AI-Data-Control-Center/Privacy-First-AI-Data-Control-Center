@@ -1,3 +1,4 @@
+import {forDevice, readProtection, updateProtection} from './protection.js';
 import {
   Body,
   Controller,
@@ -101,7 +102,46 @@ export class ControlController {
       `INSERT INTO agent_presence(device,workspace,report) VALUES($1,$2,$3) ON CONFLICT(device) DO UPDATE SET report=excluded.report,updated=now(),workspace=excluded.workspace`,
       [a.deviceId, a.workspaceId, b],
     );
-    return { ok: true };
+    const {version} = await this.agent.getActivePolicies(a.workspaceId);
+    return { ok: true, acknowledged: b.sync==='applied' && b.version===version, desiredVersion: version };
+  }
+
+  @Post('agent/protection')
+  @UseGuards(AgentCredentialGuard)
+  deviceProtection(@Req() {agentAuth:a}:Agent,@Body() change:Fields){
+    return updateProtection(this.db,a.workspaceId,{device:String(a.deviceId)},change);
+  }
+
+  @Post('workspaces/:workspaceId/protection')
+  @UseGuards(JwtGuard, WorkspaceRoleGuard)
+  @WorkspaceRoles(Role.OWNER,Role.ADMIN)
+  changeProtection(@Req() r:{user:{id:number}},@Param('workspaceId') w:string,@Body() change:Fields){
+    return updateProtection(this.db,+w,{user:r.user.id},change);
+  }
+
+  @Get('workspaces/:workspaceId/protection')
+  @UseGuards(JwtGuard, WorkspaceRoleGuard)
+  @WorkspaceRoles(Role.OWNER,Role.ADMIN,Role.MEMBER,Role.VIEWER)
+  async protection(@Param('workspaceId') w:string){
+    const settings=await readProtection(this.db,+w);
+    const {version}=await this.agent.getActivePolicies(+w,undefined,settings);
+    const rows: {deviceId:string,report:Fields|null,updatedAt:Date|null}[]=await this.db.query(
+      `SELECT d.id::text AS "deviceId", p.report,p.updated AS "updatedAt" FROM devices d
+       LEFT JOIN agent_presence p ON p.device=d.id AND p.workspace=d."workspaceId"
+       WHERE d."workspaceId"=$1 AND d."deviceStatus"='ACTIVE' AND d."deletedAt" IS NULL ORDER BY d.id`,[+w]);
+    const history=await this.db.query(
+      `SELECT "occurredAt","actorType",metadata FROM "audit-logs" WHERE "workspaceId"=$1
+       AND action='protection.changed' ORDER BY "occurredAt" DESC LIMIT 30`,[+w]);
+    const now=Date.now();
+    return {settings,version,history,devices:rows.map(({deviceId,report,updatedAt})=>{
+      const age=updatedAt ? now-updatedAt.getTime() : NaN;
+      const sync=!report ? 'pending'
+        : !(age>=0 && age<120000) ? 'stale'
+        : report.sync==='failed' || report.sync==='stale' ? report.sync
+        : report.sync==='applied' && report.version===version ? 'applied' : 'pending';
+      return {deviceId,updatedAt,desired:forDevice(settings,deviceId,now),
+        reportedVersion:report?.version??null,sync,active:sync==='applied'};
+    })};
   }
   @Get('workspaces/:workspaceId/presence')
   @UseGuards(JwtGuard, WorkspaceRoleGuard)

@@ -5,7 +5,7 @@ set -euo pipefail
 # Orchestrates:
 #   1. backend/     — NestJS Control Center API (default http://localhost:3000)
 #   2. local-agent/ — Fastify Local Privacy Enforcement Daemon (default http://127.0.0.1:43127)
-#   3. frontend/    — React 19 + Vite Governance Dashboard (http://localhost:5173)
+#   3. frontend/    — React 19 + Next.js Governance Dashboard (http://localhost:5173)
 #
 # Usage:
 #   ./start-project.sh                      # Start all 3 services in the foreground (Ctrl-C stops all)
@@ -177,7 +177,7 @@ ensure_deps() {
 
 ensure_deps "backend" "${BACKEND_DIR}" "node_modules/.bin/nest"
 ensure_deps "local-agent" "${AGENT_DIR}" "node_modules/.bin/tsc" "node_modules/dotenv/dist/index.cjs"
-ensure_deps "frontend" "${FRONTEND_DIR}" "node_modules/.bin/vite"
+ensure_deps "frontend" "${FRONTEND_DIR}" "node_modules/.bin/next"
 
 # 5. Database migration reminder or optional migration execution
 if [[ "${RUN_MIGRATIONS}" == true ]]; then
@@ -275,7 +275,7 @@ echo "  1. Backend API (NestJS):      http://localhost:${BACKEND_PORT}/api/v1"
 echo "     Swagger UI:                http://localhost:${BACKEND_PORT}/api"
 echo "  2. Local Agent (Fastify):     http://${AGENT_HOST}:${AGENT_PORT}"
 echo "     Health Endpoint:           http://${AGENT_HOST}:${AGENT_PORT}/health"
-echo "  3. Governance UI (Vite):      http://localhost:${FRONTEND_PORT}"
+echo "  3. Governance UI (Next.js):      http://localhost:${FRONTEND_PORT}"
 echo "========================================================================"
 echo "  Press Ctrl-C to stop all services gracefully."
 echo ""
@@ -300,9 +300,10 @@ CHILD_PIDS+=("${BACKEND_PID}")
 AGENT_PID=$!
 CHILD_PIDS+=("${AGENT_PID}")
 
-# Service 3: Frontend Governance Dashboard (React 19 + Vite)
+# Service 3: Frontend Governance Dashboard (React 19 + Next.js)
 (
   cd "${FRONTEND_DIR}"
+  export PFAI_API_ORIGIN="http://127.0.0.1:${BACKEND_PORT}"
   exec npm run dev
 ) > >(prefix_output "frontend") 2>&1 &
 FRONTEND_PID=$!

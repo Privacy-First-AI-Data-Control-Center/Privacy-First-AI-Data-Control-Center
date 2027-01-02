@@ -52,7 +52,7 @@ test('native pre-hook propagates only the authorized field through broker IPC', 
   for (const [name, key] of Object.entries({
     read_file: 'Path', write_file: 'Content', edit_file: 'Replacement', run_command: 'CommandLine',
   })) {
-    const overwrite = { [key]: name === 'write_file' ? '✓'.repeat(24000) : 'masked' };
+    const overwrite = { [key]: name === 'write_file' ? '✓'.repeat(24000) : name === 'run_command' ? "printf '%s\n' 'visible'" : 'masked' };
     reply = { ...receipt, agyOverwrite: overwrite };
     const input = JSON.stringify(call(name, { Path: 'fixture', [key]: 'original' }));
     const result = await bridge(state, input);
@@ -60,6 +60,20 @@ test('native pre-hook propagates only the authorized field through broker IPC', 
     assert.deepEqual(Object.keys(result).sort(), ['decision', 'overwrite']);
     assert.ok(JSON.stringify(result.overwrite) === JSON.stringify(overwrite));
   }
+  const denied = JSON.stringify(call('run_command', { CommandLine: 'fixture' }));
+  reply = { ...receipt, status: 'blocked', decision: 'block', enforcement: 'deny_requested',
+    hookSpecificOutput: { permissionDecision: 'deny' }, reason: 'PRIVATE_FIXTURE', agyDetail: 'command' };
+  const refusal = await bridge(state, denied);
+  assert.equal(refusal.decision, 'deny');
+  assert.match(refusal.reason, /^Blocked: .*command/);
+  assert.doesNotMatch(refusal.reason, /PRIVATE_FIXTURE|fixture/);
+  assert.deepEqual(await bridge(state, denied, 'probe'), { result: 'block' });
+  for (const agyDetail of ['constructor','PRIVATE_FIXTURE', ['command']]) {
+    reply.agyDetail = agyDetail;
+    assert.deepEqual(await bridge(state, denied), { decision: 'deny', reason: 'Denied by local privacy policy.' });
+  }
+  reply = { ...receipt, agyDetail:'command', agyOverwrite:{CommandLine:"printf ''"} };
+  assert.equal((await bridge(state, denied)).decision, 'deny');
   const input = JSON.stringify(call('read_file', { Path: 'fixture' }));
   reply = { ...receipt, agyOverwrite: { Path: 'masked' } };
   assert.deepEqual(await bridge(state, input, 'probe'), { result: 'failed' });

@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('agent', {
   },
 });
 
+contextBridge.exposeInMainWorld('localRules', {invoke: request => ipcRenderer.invoke('rules', request)});
 contextBridge.exposeInMainWorld('localVault', {
   invoke: (command) => ipcRenderer.invoke('vault', command),
   onClear: (clear) => ipcRenderer.on('vault-clear', () => clear()),

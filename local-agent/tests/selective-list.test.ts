@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { safeCommand } from '../src/policy/selective-list.js';
 
 let root: string, fd: number;
@@ -31,6 +31,29 @@ it('prints only public direct names regardless of display flags', () => {
   symlinkSync('README.md', join(root, 'alias'));
   for (const cmd of ['ls', 'ls -l', 'ls -al .', `ls -la ${root}`, 'ls -a -l']) {
     expect(output(cmd)).toBe('README.md\nindex.ts\nsrc\n');
+  }
+});
+
+it('matches only the exact home-relative spelling of the pinned project', () => {
+  const project = join(root, 'AGY-Privacy-Test', 'workspace');
+  mkdirSync(project, { recursive: true });
+  writeFileSync(join(project, 'public.txt'), 'synthetic');
+  writeFileSync(join(project, '.hidden'), '');
+  const projectFd = openSync(project, 'r');
+  vi.stubEnv('HOME', root);
+  try {
+    const list = (target: string) => safeCommand(request(`ls -la ${target}`), project, projectFd, undefined);
+    const alias = '~/AGY-Privacy-Test/workspace';
+    expect(list(alias)).toBe("printf '%s\n' 'public.txt'");
+    expect(list(alias + '/')).toBe(list(project));
+    for (const target of ['~', '~/other', '~user/AGY-Privacy-Test/workspace', alias + '/..', alias + ';pwd', alias + ' .']) {
+      expect(list(target)).toBeUndefined();
+    }
+    expect(safeCommand(request(`ls -la ${alias}`), project, projectFd, '/')).toBeUndefined();
+    expect(safeCommand(request(`ls -la ${alias}`), project, fd, project)).toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
+    closeSync(projectFd);
   }
 });
 

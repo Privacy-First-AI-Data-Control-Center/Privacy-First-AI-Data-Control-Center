@@ -46,14 +46,17 @@ async function handle(socket, current) {
     const message = raw.slice(64);
     if (current !== session || raw.slice(0, 64) !== proof(current.key, 'request:' + nonce + message))
       throw Error();
-    const { id, data, post, probe } = JSON.parse(message);
+    const { id, data, post, probe, detailed } = JSON.parse(message);
     if (!Object.hasOwn(catalog, id) || !catalog[id].file || !owned(id)) throw Error();
     try {
       if (id === 'codex' && detect(id).state !== 'detected') throw Error();
       const result = await send(id, data, current.auth, post === true);
       if (session !== current) throw Error();
       if (!probe) activity.set(id, { lastEvent: new Date().toISOString(), state: 'monitoring' });
-      socket.end(typeof result === 'string' ? result : JSON.stringify(result));
+      // Keep the legacy probe and older bridges on the original wire contract.
+      const legacy = detailed !== true || probe || post;
+      const wire = legacy && typeof result === 'string' && result.startsWith('block:') ? 'block' : result;
+      socket.end(typeof wire === 'string' ? wire : JSON.stringify(wire));
     } catch {
       if (session === current)
         activity.set(id, { lastEvent: activity.get(id)?.lastEvent ?? null, state: 'broken' });

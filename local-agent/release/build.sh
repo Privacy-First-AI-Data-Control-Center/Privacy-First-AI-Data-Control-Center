@@ -47,7 +47,7 @@ mkdir -p app/{desktop,ubuntu,windows,connected,bin}
 cp "$src/../LICENSE" "$src/"package{,-lock}.json app/
 cp "$src/windows/pair.mjs" app/windows/
 cp "$src/ubuntu/keyring.py" app/ubuntu/
-cp "$src/desktop/"{package.json,package-lock.json,*.cjs,*.mjs,index.html,style.css,ui.js} app/desktop/
+cp "$src/desktop/"{package.json,package-lock.json,*.cjs,*.mjs,pf_use.py,index.html,style.css,ui.js} app/desktop/
 cp "$src/connected/"{config,inventory,tools,broker,bridge,protocol}.mjs app/connected/
 for dir in app app/desktop; do
  npm --prefix "$dir" ci --ignore-scripts --omit=dev --no-audit --no-fund --no-bin-links --prefer-offline

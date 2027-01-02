@@ -43,6 +43,13 @@ test('wizard exposes only consented actions; status never inserts markup', async
     device: '23',
     tools: [{ id: 'codex', state: 'detected', version: '1.2.3', scope: 'none' }],
   };
+  update({...live,hookState:'off',workMode:'strict'});
+  assert.equal(el('hookToggle')?.textContent,'Turn hook ON');
+  el('hookToggle').click(); assert.equal(calls.at(-1)[0],'hookOn');
+  el('scopeToggle').click();assert.equal(calls.at(-1)[0],'workMode');
+  update({...live,hookState:'on',workMode:'work'});
+  el('hookToggle').click();assert.equal(calls.at(-1)[0],'hookOff');
+  el('scopeToggle').click();assert.equal(calls.at(-1)[0],'strictMode');
   update({...live,projectPilot:true,selective:true});
   assert.match(el('facts').textContent,/Selective masking/);
   update({...live,projectPilot:true});

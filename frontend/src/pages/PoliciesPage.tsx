@@ -1,5 +1,6 @@
+import { ProtectionSettings } from '../components/ProtectionSettings';
 import { Presence } from '../components/Presence';
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   CheckCircle2,
   Eye,
@@ -28,7 +29,7 @@ import {
   TableSkeleton,
 } from '../components/ui';
 import { useWorkspace } from '../context/WorkspaceContext';
-import { apiClient, getApiErrorMessage } from '../lib/api';
+import { ApiError, apiClient, getApiErrorMessage } from '../lib/api';
 import { formatDateTime, formatRelativeTime } from '../lib/format';
 import { hasPermission } from '../lib/rbac';
 import type {
@@ -150,7 +151,130 @@ function formatConditionEntries(condition: Record<string, unknown> | undefined):
     ]);
 }
 
+function VersionRules({workspace, policy, version, rules, busy, setBusy, onSaved}: {
+  workspace:number; policy:number; version:number; rules:PolicyRule[];
+  busy:boolean; setBusy:(value:boolean)=>void; onSaved:(rules:PolicyRule[])=>void;
+}) {
+  const lock = useRef(false);
+  const [problem,setProblem] = useState('');
+  const [notice,setNotice] = useState('');
+  const [invalid,setInvalid] = useState(false);
+  const [badPosition,setBadPosition]=useState<number|null>(null);
+  function remove(rule:PolicyRule) {
+    if (!window.confirm(`Remove ${rule.effect} rule #${rule.id} from workspace #${workspace}, policy #${policy}, version ID ${version}? This changes the version in place and cannot be undone.${rules.length===1?' No rules will remain.':''}`)) return;
+    void save(async()=>{
+      const result=await apiClient.policies.removeRule(workspace,policy,version,rule.id);
+      if (result.deleted!==true) throw Error();
+      return {next:rules.filter(r=>r.id!==rule.id),message:`Rule #${rule.id} removed. Policy remains disabled.`};
+    });
+  }
+  function edit(event:FormEvent<HTMLFormElement>,rule:PolicyRule) {
+    event.preventDefault();
+    const form=event.currentTarget;
+    const data=new FormData(form);
+    const field=form.elements.namedItem('position') as HTMLInputElement;
+    const position=Number(field.value);
+    if (!/^\d+$/.test(field.value) || position>2147483647) {
+      setBadPosition(rule.id);
+      field.focus();
+      return;
+    }
+    const effect=data.get('effect') as RuleEffect;
+    const enabled=data.has('enabled');
+    if (!RULE_EFFECTS.includes(effect) || !window.confirm(
+      `Workspace #${workspace}, policy #${policy}, version ID ${version}: change rule #${rule.id} from ${rule.effect} to ${effect}, position ${position}, ${enabled?'enabled':'disabled'}? Scope stays the same.`
+    )) return;
+    void save(async()=>{
+      const result=await apiClient.policies.updateRule(workspace,policy,version,rule.id,{position,effect,enabled});
+      if (result.id!==rule.id || result.effect!==effect || result.position!==position || result.enabled!==enabled) throw Error();
+      return {next:rules.map(r=>r.id===rule.id?{...r,effect,position,enabled}:r),message:`Rule #${rule.id} updated. Policy remains disabled.`};
+    });
+  }
+  async function save(change:()=>Promise<{next:PolicyRule[]; message:string}>) {
+    if (busy || lock.current) return;
+    lock.current=true;
+    setBusy(true);
+    setProblem(''); setNotice('');
+    try {
+      const {next,message}=await change();
+      onSaved(next);
+      setNotice(message);
+    } catch (error) {
+      const code=error instanceof ApiError ? error.statusCode : 0;
+      setProblem(code===409 ? 'Version conflict. Reopen the policy and check its status.' :
+        code===400 ? 'Rule rejected. Check your values.' : 'Change not confirmed. Reopen the policy before retrying.');
+    } finally {
+      lock.current=false;
+      setBusy(false);
+    }
+  }
+  function add(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form=event.currentTarget;
+    const data=new FormData(form);
+    const ruleType=data.get('kind') as RuleType;
+    const effect=data.get('effect') as RuleEffect;
+    const values=parseCsvList(String(data.get('values') ?? ''));
+    if (!values.length) {
+      setInvalid(true);
+      (form.elements.namedItem('values') as HTMLInputElement).focus();
+      return;
+    }
+    if (!RULE_TYPES.includes(ruleType) || !RULE_EFFECTS.includes(effect)) return;
+    const key={SENSITIVE_DATA:'sensitiveTypes',EVENT_TYPE:'eventTypes',INTEGRATION:'connectors'}[ruleType];
+    const position=rules.reduce((n,r)=>Math.max(n,r.position+1),0);
+    void save(async()=>{
+      const result=await apiClient.policies.addRule(workspace,policy,version,{
+        ruleType,effect,condition:{[key]:values},position,enabled:true,
+      });
+      if (!Number.isSafeInteger(result.id) || result.id<=0 || rules.some(r=>r.id===result.id) ||
+          result.ruleType!==ruleType || result.effect!==effect || result.position!==position || !result.enabled ||
+          JSON.stringify(result.condition[key])!==JSON.stringify(values)) throw Error();
+      form.reset();
+      return {next:[...rules,result],message:`Rule #${result.id} added. Policy remains disabled.`};
+    });
+  }
+  return <section aria-label="Version rules" className="space-y-3 rounded-xl border border-indigo-200 p-4 text-sm">
+    <h4 className="font-semibold">Change the latest version in place</h4>
+    <p>Only owners and admins can change a disabled policy here. No new version is created. Test before enabling. Hard blocks still apply.</p>
+    <p>The workspace simulator checks lower positions first within a policy. A stronger match wins: Block, Require approval, Redact, Warn, then Allow.</p>
+    <form onSubmit={add} onChange={()=>{setInvalid(false);setNotice('');setProblem('')}}>
+      <fieldset disabled={busy} className="grid min-w-0 gap-3 sm:grid-cols-2">
+        <label>Match by<select name="kind" className="mt-1 w-full">{RULE_TYPES.map(t=><option key={t}>{t}</option>)}</select></label>
+        <label>Effect<select name="effect" defaultValue="BLOCK" className="mt-1 w-full">{RULE_EFFECTS.map(t=><option key={t}>{t}</option>)}</select></label>
+        <div className="sm:col-span-2">
+          <label>Match values<input name="values" className="mt-1 w-full" aria-invalid={invalid} aria-describedby="match-help"/></label>
+          <p id="match-help" className="mt-1 text-xs" role={invalid?'alert':undefined}>{invalid?'Enter at least one value. ':''}Separate category names, event types or connector IDs with commas. All devices; never enter secrets.</p>
+        </div>
+        <button className="rounded-lg bg-indigo-600 p-3 text-white disabled:opacity-50">Add version rule</button>
+      </fieldset>
+    </form>
+    {rules.filter(rule=>Number.isSafeInteger(rule.id) && rule.id>0).map(rule=>(
+      <form key={rule.id} onSubmit={event=>edit(event,rule)} onChange={()=>{setBadPosition(null);setProblem('');setNotice('')}}>
+        <fieldset disabled={busy} className="grid min-w-0 gap-3 rounded-lg bg-slate-50 p-3 sm:grid-cols-2">
+          <legend className="font-semibold">#{rule.id} · {rule.ruleType}</legend>
+          <div>
+            <label>Position for rule #{rule.id}<input className="mt-1 w-full" name="position" inputMode="numeric" defaultValue={rule.position} aria-invalid={badPosition===rule.id} aria-describedby={badPosition===rule.id?`pos-${rule.id}`:undefined}/></label>
+            {badPosition===rule.id && <p role="alert" id={`pos-${rule.id}`}>Enter a whole number from 0 to 2147483647.</p>}
+          </div>
+          <label>Effect for rule #{rule.id}<select className="mt-1 w-full" name="effect" defaultValue={rule.effect}>{RULE_EFFECTS.map(t=><option key={t}>{t}</option>)}</select></label>
+          <label className="flex items-center gap-2"><input type="checkbox" name="enabled" defaultChecked={rule.enabled}/>Enabled for rule #{rule.id}</label>
+          <button className="rounded-lg bg-indigo-600 p-3 text-white disabled:opacity-50">Save rule #{rule.id}</button>
+          <button type="button" className="rounded-lg border border-red-200 p-3 text-red-800 disabled:opacity-50" onClick={()=>remove(rule)}>Remove rule #{rule.id}</button>
+        </fieldset>
+      </form>
+    ))}
+    {problem && <p role="alert">{problem}</p>}
+    {(busy || notice) && <p role="status">{busy?'Saving…':notice}</p>}
+  </section>;
+}
+
 export function PoliciesPage() {
+  const {activeWorkspaceId,activeRole}=useWorkspace();
+  return <WorkspacePolicies key={`${activeWorkspaceId}:${activeRole}`}/>;
+}
+
+function WorkspacePolicies() {
   const { activeWorkspace, activeWorkspaceId, activeRole } = useWorkspace();
   const canManage = hasPermission(activeRole, 'policies:manage');
 
@@ -425,14 +549,14 @@ export function PoliciesPage() {
         else if(items.length)condition[field]=items;else delete condition[field];
       }
       if(draft.scope.connectors.length)condition.connectors=draft.scope.connectors;
+      if(draft.scope.deviceIds.length)condition.deviceIds=draft.scope.deviceIds;
       if (Object.keys(condition).length === 0) {
         setCreateError(
-          `Rule #${idx + 1} must specify at least one condition field (file patterns, command patterns, sensitive types, integrations, or event types).`,
+          `Rule #${idx + 1} must specify at least one condition field or select a device or AI tool.`,
         );
         return;
       }
 
-      if(draft.scope.deviceIds.length)condition.deviceIds=draft.scope.deviceIds;
       rules.push({
         actionConfig:draft.original?.actionConfig??undefined,
         ruleType: draft.ruleType,
@@ -493,6 +617,7 @@ export function PoliciesPage() {
   return (
     <div className="space-y-5">
       {memberReadOnlyNotice}
+      {activeWorkspaceId && <ProtectionSettings key={activeWorkspaceId} workspaceId={activeWorkspaceId} canManage={canManage}/> }
 
       {feedback && (
         <div
@@ -527,7 +652,7 @@ export function PoliciesPage() {
           title="Versioned Privacy Policies"
           subtitle={
             activeWorkspace
-              ? `Immutable guardrail rulesets and version snapshots for ${activeWorkspace.name}`
+              ? `Guardrail rules and version snapshots for ${activeWorkspace.name}`
               : 'Select a workspace to inspect policies'
           }
           action={
@@ -777,7 +902,7 @@ export function PoliciesPage() {
         subtitle={
           detailPolicy
             ? `Policy #${detailPolicy.id} · Priority ${detailPolicy.priority} · Updated ${formatDateTime(detailPolicy.updatedAt)}`
-            : 'Loading immutable policy versions and rules'
+            : 'Loading policy versions and rules'
         }
         footer={
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
@@ -880,12 +1005,23 @@ export function PoliciesPage() {
               </div>
             </div>
 
+            {canManage && activeWorkspaceId && selectedPolicyId===detailPolicy.id && !versionLoading &&
+              detailPolicy.status==='DISABLED' && inspectedVersion && inspectedVersion.id===detailPolicy.currentVersion?.id ? (
+              <VersionRules key={`${detailPolicy.id}:${inspectedVersion.id}`} workspace={activeWorkspaceId}
+                policy={detailPolicy.id} version={inspectedVersion.id} rules={inspectedRules}
+                busy={mutatingPolicy} setBusy={setMutatingPolicy} onSaved={rules=>{
+                  const updated={...inspectedVersion,policy_rules:rules};
+                  setDetailPolicy(current=>current?.id===detailPolicy.id ? {...current,currentVersion:updated} : current);
+                  setInspectedVersion(current=>current?.id===updated.id ? updated : current);
+                  setVersions(list=>list.map(v=>v.id===updated.id ? updated : v));
+                  void loadPolicies();
+                }}/>
+            ) : <p className="text-sm">Only owners and admins can edit individual rules on the latest version of a disabled policy.</p>}
             <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-              {/* Immutable Version History column */}
               <div className="space-y-2.5 lg:col-span-4">
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    Immutable Version History ({versions.length})
+                    Version History ({versions.length})
                   </h4>
                 </div>
                 <div className="space-y-2">
@@ -1334,6 +1470,11 @@ export function PoliciesPage() {
 
                     <div className="sm:col-span-2">
                       <RuleScope devices={devices} scope={draft.scope} onChange={scope=>updateRuleDraft(draft.id,'scope',scope)} />
+                      {draft.effect === 'BLOCK' && (!draft.scope.deviceIds.length || !draft.scope.connectors.length) && (
+                        <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+                          When active and enabled, Block applies to every matching action: {draft.scope.deviceIds.length ? 'selected devices' : 'all workspace devices'} · {draft.scope.connectors.length ? 'selected AI tools' : 'all AI tools'}. Select both to narrow the scope.
+                        </p>
+                      )}
                       <label className="text-sm">Action names (where observed)
                         <input className="block w-full rounded border p-2" value={draft.tools} onChange={e=>updateRuleDraft(draft.id,'tools',e.target.value)} placeholder="Read, Edit, Bash" />
                       </label>

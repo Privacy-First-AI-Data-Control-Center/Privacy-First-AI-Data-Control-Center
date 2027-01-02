@@ -349,6 +349,10 @@ export interface ConnectorType {
 
 export interface IntegrationCapability {
   id: number;
+  capabilityCode?: string;
+  availability?: string;
+  evidenceSource?: string;
+  observedAt?: string;
   capabilityKey?: string;
   key?: string;
   name?: string;
@@ -507,6 +511,7 @@ export interface SimulatePolicyRequest {
 }
 
 export interface SimulatePolicyResponse {
+  skippedPatternRules?: number;
   decision: RuleEffect;
   matchedPolicyId: number | null;
   matchedPolicyName: string | null;
@@ -782,33 +787,16 @@ export interface DeletionVerificationResponse {
 
 /* ----------------------------------- Reports ----------------------------------- */
 
-export interface Report {
-  id: number;
-  name: string;
-  description?: string | null;
-  reportType: ReportType;
-  format: ReportFormat;
-  filters?: Record<string, unknown> | null;
-  createdAt: string;
-  updatedAt: string;
+export interface CreateReportRequest {
+  title: string;
+  definition: { reportType: ReportType; format: ReportFormat; from?: string; to?: string; sections?: string[] };
 }
-
+export interface Report extends CreateReportRequest { id: number }
 export interface ReportRun {
   id: number;
   status: ReportRunStatus;
-  format?: ReportFormat;
-  startedAt?: string | null;
-  completedAt?: string | null;
   createdAt: string;
-  errorMessage?: string | null;
-}
-
-export interface CreateReportRequest {
-  name: string;
-  description?: string;
-  reportType: ReportType;
-  format: ReportFormat;
-  filters?: Record<string, unknown>;
+  completedAt?: string | null;
 }
 
 /* ------------------------------------ Health ----------------------------------- */

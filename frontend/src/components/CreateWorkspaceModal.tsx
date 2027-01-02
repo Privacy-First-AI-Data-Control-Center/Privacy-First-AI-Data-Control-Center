@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import { Building2, Loader2, User as UserIcon } from 'lucide-react';
 import { useWorkspace } from '../context/WorkspaceContext';
+import { FormField } from './ui/FormField';
+import { workspaceSchema, useFormValidation } from '../lib/forms';
 import { getApiErrorMessage } from '../lib/api';
 import type { WorkspaceType } from '../types/api';
 import { ErrorBanner, Modal } from './ui';
@@ -23,27 +25,28 @@ export function CreateWorkspaceModal({
   const [workspaceType, setWorkspaceType] = useState<WorkspaceType>('TEAM');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { errors, validate, resetValidation } = useFormValidation(workspaceSchema, { name, workspaceType });
 
   const resetAndClose = () => {
     if (submitting) return;
+    resetValidation();
     setName('');
     setWorkspaceType('TEAM');
     setError(null);
     onClose();
   };
 
-  const handleSubmit = async (event: FormEvent) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const trimmed = name.trim();
-    if (trimmed.length < 2) {
-      setError('Workspace name must be at least 2 characters.');
-      return;
-    }
+    if (submitting) return;
+    setError(null);
+    const data = validate(event.currentTarget);
+    if (!data) return;
 
     setSubmitting(true);
-    setError(null);
     try {
-      await createWorkspace({ name: trimmed, workspaceType });
+      await createWorkspace(data);
+      resetValidation();
       setName('');
       setWorkspaceType('TEAM');
       onClose();
@@ -62,7 +65,7 @@ export function CreateWorkspaceModal({
       subtitle={subtitle}
       size="md"
     >
-      <form onSubmit={handleSubmit} className="space-y-5">
+      <form noValidate aria-busy={submitting} onSubmit={handleSubmit} className="space-y-5">
         {error && (
           <ErrorBanner
             title="Could not create workspace"
@@ -71,33 +74,29 @@ export function CreateWorkspaceModal({
           />
         )}
 
-        <div>
-          <label
-            htmlFor="workspace-name"
-            className="block text-xs font-semibold uppercase tracking-wider text-slate-600"
-          >
-            Workspace Name
-          </label>
-          <input
-            id="workspace-name"
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="e.g., Security Engineering"
-            autoFocus
-            required
-            maxLength={100}
-            className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-          />
-        </div>
+        <FormField
+          label="Workspace Name"
+          name="name"
+          id="workspace-name"
+          type="text"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="e.g., Security Engineering"
+          autoFocus
+          required
+          maxLength={100}
+          error={errors.name}
+          disabled={submitting}
+        />
 
-        <div>
-          <span className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
+        <fieldset disabled={submitting}>
+          <legend className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
             Workspace Type
-          </span>
+          </legend>
           <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
             <button
               type="button"
+              aria-pressed={workspaceType === 'TEAM'}
               onClick={() => setWorkspaceType('TEAM')}
               className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition-all ${
                 workspaceType === 'TEAM'
@@ -124,6 +123,7 @@ export function CreateWorkspaceModal({
 
             <button
               type="button"
+              aria-pressed={workspaceType === 'PERSONAL'}
               onClick={() => setWorkspaceType('PERSONAL')}
               className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition-all ${
                 workspaceType === 'PERSONAL'
@@ -148,7 +148,7 @@ export function CreateWorkspaceModal({
               </div>
             </button>
           </div>
-        </div>
+        </fieldset>
 
         <div className="flex items-center justify-end gap-2.5 pt-2">
           <button

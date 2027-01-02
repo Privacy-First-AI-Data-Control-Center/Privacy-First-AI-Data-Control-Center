@@ -1,3 +1,4 @@
+import {currentProtection,protectionSchema,type Protection} from './protection.js';
 import type { LocalBlock } from './protected-project.js';
 import { RemoteApproval } from './remote-approval.js';
 import type { SnapshotStore } from './snapshot-store.js';
@@ -154,6 +155,7 @@ interface CompiledPolicy {
 
 interface ImmutablePolicySnapshot {
   readonly policies: readonly ActivePolicyRecord[];
+  readonly protection?: Protection;
   readonly compiled: readonly CompiledPolicy[];
   readonly meta: PolicySnapshotMeta;
 }
@@ -311,7 +313,8 @@ function extractInspectableInputs(
 }
 
 const DownloadSchema = z.object({
-  schemaVersion: z.literal(1),
+  schemaVersion: z.union([z.literal(1), z.literal(2)]),
+  protection: protectionSchema.optional(),
   version: z.string().regex(/^v\d{1,16}-[a-f0-9]{16}$/i),
   workspaceId: z.number().int().positive(),
   deviceId: z.string().min(1),
@@ -371,6 +374,7 @@ export class PolicyEngineService {
 
   private readonly remote?: RemoteApproval;
   private restartRequired = false;
+  private invalidProtection = false;
 
   public requireRestart(): void { this.restartRequired = true; }
 
@@ -514,7 +518,7 @@ export class PolicyEngineService {
     const result = this.evaluateHook(payload, connector, options);
     result.policyVersion = this.snapshot.meta.version ?? undefined;
     if (this.options.managed) result.policyName = null;
-    if (!resolveConnectorCapabilities(connector, this.connectorCapabilities).canDeny) {
+    if (!this.snapshot.protection && !resolveConnectorCapabilities(connector, this.connectorCapabilities).canDeny) {
       result.monitorOnly = true;
       return result;
     }
@@ -532,7 +536,10 @@ export class PolicyEngineService {
     const { lastSyncedAt, version, expiresAt, total } = this.getCachedPolicies();
     const sync = this.backendClient?.revoked ? 'failed' :
       expiresAt && Date.parse(expiresAt) <= this.now() ? 'stale' : this.syncState;
-    return { lastSyncedAt, version, expiresAt, total, sync };
+    const protection=this.snapshot.protection;
+    return { lastSyncedAt, version, expiresAt, total, sync,
+      protection: protection && !this.invalidProtection ? currentProtection(protection,this.now()) : undefined };
+
   }
 
   private validateConditions(policies: ActivePolicyRecord[]): void {
@@ -557,6 +564,11 @@ export class PolicyEngineService {
   private install(raw: unknown, restoring: boolean): void {
     const data = DownloadSchema.parse(raw);
     const issued = Date.parse(data.issuedAt);
+    if ((data.schemaVersion===2)!==!!data.protection ||
+        (this.snapshot.protection && (!data.protection || data.protection.revision<this.snapshot.protection.revision)) ||
+        data.protection?.transitions.some(t=>Date.parse(t.at)<=issued||Date.parse(t.at)>issued+86400000)) {
+      throw Error('Invalid protection policy');
+    }
     const expires = Date.parse(data.expiresAt);
     if (this.options.storageLocked || this.backendClient?.revoked ||
         data.workspaceId !== this.options.workspaceId || data.deviceId !== this.deviceId ||
@@ -571,7 +583,8 @@ export class PolicyEngineService {
     const candidate = new PolicyEngineService({ now: this.now });
     candidate.setPolicies(data.policies, data);
     if (!restoring) this.options.store?.save(data);
-    this.snapshot = Object.freeze({ ...candidate.snapshot,
+    this.invalidProtection=false;
+    this.snapshot = Object.freeze({ ...candidate.snapshot, protection:data.protection,
       meta: Object.freeze({ ...candidate.snapshot.meta, fetchedAt: data.issuedAt }) });
   }
 
@@ -583,7 +596,11 @@ export class PolicyEngineService {
     try {
       const res = await this.backendClient?.fetchActivePolicies();
       if (!res?.ok) throw new Error('Download failed');
-      this.install(res.data, false);
+      try { this.install(res.data, false); }
+      catch(error){
+        if(this.snapshot.protection || res.data?.schemaVersion===2 || res.data?.protection!==undefined)this.invalidProtection=true;
+        throw error;
+      }
       this.syncState = 'applied';
       return { ok: true, total: this.snapshot.policies.length, errorMessage: null };
     } catch {
@@ -600,7 +617,7 @@ export class PolicyEngineService {
   public evaluateHook(
     payload: ClaudeCodeHookPayload,
     connectorSlug: ConnectorSlug,
-    options: { localBlock?: LocalBlock; incomplete?: boolean; approvalId?: string; isOffline?: boolean; inspectedText?: string; detectedCategories?: string[]; eventType?: string } = {},
+    options: { modeChecked?: boolean; localBlock?: LocalBlock; incomplete?: boolean; approvalId?: string; isOffline?: boolean; inspectedText?: string; detectedCategories?: string[]; eventType?: string } = {},
   ): PolicyEvaluationResult {
     if (payload.hook_event_name !== 'PreToolUse') {
       return {
@@ -625,7 +642,7 @@ export class PolicyEngineService {
 
     // Expired policy snapshot fails closed (never silently ALLOW)
     const snap = this.snapshot;
-    if (options.incomplete || this.restartRequired || (this.options.managed && !snap.meta.version) || this.backendClient?.revoked ||
+    if (this.invalidProtection || (snap.protection && !options.modeChecked) || options.incomplete || this.restartRequired || (this.options.managed && !snap.meta.version) || this.backendClient?.revoked ||
         (snap.meta.expiresAt && Date.parse(snap.meta.expiresAt) <= this.now())) {
       return {
         decision: 'BLOCK',

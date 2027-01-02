@@ -104,6 +104,37 @@ describe('PolicyService test & workspace simulator', () => {
     expect(ruleRepo.save).not.toHaveBeenCalled();
   });
 
+  it('respects tools scope and never lets higher priority approval override a matching block', async () => {
+    const base = { enabled: true, ruleType: RuleType.INTEGRATION, condition: { connectors: ['codex'] } };
+    const { service } = makeService([{ id: 1, priority: 10 }, { id: 2, priority: 1 }], {
+      1: { policy_rules: [{ ...base, id: 1, effect: RuleEffect.REQUIRE_APPROVAL }] },
+      2: { policy_rules: [{ ...base, id: 2, effect: RuleEffect.BLOCK,
+        condition: { ...base.condition, tools: ['Edit'] } }] },
+    });
+    expect((await service.simulate(5, { connector: 'codex', toolName: 'Read' })).decision)
+      .toBe(RuleEffect.REQUIRE_APPROVAL);
+    expect((await service.simulate(5, { connector: 'codex', toolName: 'edit' })).decision)
+      .toBe(RuleEffect.BLOCK);
+  });
+
+  it('reports local pattern rules as unevaluated rather than matching on device alone', async () => {
+    const base = { enabled: true, ruleType: RuleType.INTEGRATION, effect: RuleEffect.BLOCK };
+    const { service } = makeService([{ id: 1, name: 'Synthetic' }], {
+      1: { policy_rules: [
+        { ...base, id: 1, condition: { deviceIds: ['7'], filePatterns: ['*.fixture'] } },
+        { ...base, id: 2, condition: { commandPatterns: ['fixture'] } },
+        { ...base, id: 3, enabled: false, condition: { regex: 'fixture' } },
+        { ...base, id: 4, effect: RuleEffect.WARN, condition: { deviceIds: ['7'] } },
+      ] },
+    });
+    expect(await service.simulate(5, { deviceId: '7' })).toMatchObject({
+      decision: RuleEffect.WARN, matchedRuleId: 4, skippedPatternRules: 2,
+    });
+    expect(await service.simulate(5, { deviceId: '8' })).toMatchObject({
+      matchedRuleId: null, skippedPatternRules: 2,
+    });
+  });
+
   it('returns ALLOW with null match metadata when no active policy rule matches', async () => {
     const activePolicies = [
       { id: 102, name: 'Block Secret Files', priority: 20, status: PolicyStatus.ACTIVE },

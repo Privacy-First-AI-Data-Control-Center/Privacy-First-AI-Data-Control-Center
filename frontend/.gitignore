@@ -12,3 +12,5 @@ dist/
 
 # Test coverage
 coverage/
+.next/
+next-env.d.ts
