@@ -14,7 +14,8 @@ import { RetentionJobService } from './retention-job.service.js';
 
 
 @ApiTags('Retention')
-@Controller('workspace/:workspaceId')
+// Guide section 8: every retention route is O/A.
+@Controller(['workspaces/:workspaceId', 'workspace/:workspaceId'])
 @UseGuards(JwtGuard, WorkspaceRoleGuard)
 export class RetentionController {
   constructor(private readonly retentionService: RetentionService,
@@ -29,13 +30,13 @@ export class RetentionController {
   }
 
   @Get('/retention-settings')
-  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER)
+  @WorkspaceRoles(Role.OWNER, Role.ADMIN)
   async getAllSettings(@Param('workspaceId', ParseIntPipe) workspaceId: number): Promise<RetentionSettings[]>{
     return await this.retentionService.getAllSettings(workspaceId);
   }
 
   @Get('/retention-settings/:settingId')
-  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER)
+  @WorkspaceRoles(Role.OWNER, Role.ADMIN)
   async getSettingById(@Param('workspaceId', ParseIntPipe) workspaceId: number,
    @Param('settingId', ParseIntPipe) settingId: number): Promise<RetentionSettings>{
     return await this.retentionService.getSettingsById(workspaceId, settingId);

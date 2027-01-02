@@ -5,13 +5,24 @@ import { DataSource } from 'typeorm';
 export class HealthService {
     constructor(private readonly dataSource: DataSource){}
 
-    private async checkDatabase(): Promise<boolean>{
+    // A hung database connection used to make /health and /health/ready hang with it, so the
+    // container healthcheck timed out instead of getting a clear "down" answer.
+    private async checkDatabase(timeoutMs = 3000): Promise<boolean>{
+        let timer: NodeJS.Timeout | undefined;
         try{
-            await this.dataSource.query('SELECT 1');
+            await Promise.race([
+                this.dataSource.query('SELECT 1'),
+                new Promise((_, reject) => {
+                    timer = setTimeout(() => reject(new Error('Database health check timed out')), timeoutMs);
+                }),
+            ]);
             return true;
         }
-        catch(err){
+        catch{
             return false;
+        }
+        finally{
+            if(timer) clearTimeout(timer);
         }
     }
    

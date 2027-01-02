@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Between, LessThanOrEqual, MoreThanOrEqual, Repository } from 'typeorm';
@@ -13,6 +13,8 @@ import { ActorType } from '../audit-logs/enum/actor-type.js';
 
 @Injectable()
 export class ExportJobService {
+    private readonly logger = new Logger(ExportJobService.name);
+
     constructor(
         @InjectRepository(ExportJobs) private exportRepo: Repository<ExportJobs>,
         @InjectRepository(Events) private eventRepo: Repository<Events>,
@@ -27,13 +29,26 @@ export class ExportJobService {
         });
 
         for(const exportJob of exportJobs){
-            await this.processExport(exportJob);
+            try{
+                await this.processExport(exportJob);
+            }
+            catch(err){
+                this.logger.error(`Export ${exportJob.id} could not be processed`, err instanceof Error ? err.stack : undefined);
+            }
         }
     }
 
     private async processExport(exportJob: ExportJobs){
+        // Claim atomically. A plain save() here overwrote a CANCELLED status set by the user between
+        // find() and save(), and let two overlapping cron ticks process the same job.
+        const claim = await this.exportRepo.update(
+            { id: exportJob.id, status: ExportStatus.PENDING },
+            { status: ExportStatus.RUNNING }
+        );
+        if(!claim.affected){
+            return;
+        }
         exportJob.status = ExportStatus.RUNNING;
-        await this.exportRepo.save(exportJob);
 
         try{
            

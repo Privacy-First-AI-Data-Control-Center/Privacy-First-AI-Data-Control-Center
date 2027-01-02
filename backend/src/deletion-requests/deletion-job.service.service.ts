@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Between, In, LessThan, LessThanOrEqual, MoreThanOrEqual, Repository } from 'typeorm';
@@ -10,6 +10,8 @@ import { ActorType } from '../audit-logs/enum/actor-type.js';
 
 @Injectable()
 export class DeletionJobService {
+    private readonly logger = new Logger(DeletionJobService.name);
+
     constructor(
         @InjectRepository(DeletionRequests) private deletionRepo: Repository<DeletionRequests>,
         @InjectRepository(Events) private eventRepo: Repository<Events>,
@@ -29,14 +31,26 @@ export class DeletionJobService {
         });
 
         for(const request of requests){
-            await this.processRequest(request);
+            try{
+                await this.processRequest(request);
+            }
+            catch(err){
+                this.logger.error(`Deletion request ${request.id} could not be processed`, err instanceof Error ? err.stack : undefined);
+            }
         }
     }
 
     private async processRequest(request: DeletionRequests){
-       
+        // Claim atomically. A plain save() overwrote a CANCELLED status set between find() and save(),
+        // so a request the user had cancelled could still delete data.
+        const claim = await this.deletionRepo.update(
+            { id: request.id, status: DeletionStatus.PENDING },
+            { status: DeletionStatus.RUNNING }
+        );
+        if(!claim.affected){
+            return;
+        }
         request.status = DeletionStatus.RUNNING;
-        await this.deletionRepo.save(request);
 
        
         const scope = request.scope;

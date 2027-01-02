@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { ILike, Repository } from 'typeorm';
+import { ILike, In, Not, Repository } from 'typeorm';
 import { Devices } from '../device/entity/devices.js';
 import { DeviceStatus } from '../device/enum/device-status.js';
 import { Integrations } from '../integrations/entities/integration.entity.js';
@@ -37,8 +37,9 @@ export class MonitoringSearchService {
    */
   async getWorkspaceCoverage(workspaceId: number) {
     const [devices, integrations, connectorTypes] = await Promise.all([
+      // Revoked devices are decommissioned; counting them made coverage look permanently broken.
       this.deviceRepo.find({
-        where: { workspace: { id: workspaceId } },
+        where: { workspace: { id: workspaceId }, deviceStatus: Not(DeviceStatus.REVOKED) },
         order: { lastSeenAt: 'DESC' },
       }),
       this.integrationRepo.find({
@@ -195,7 +196,8 @@ export class MonitoringSearchService {
           where: {
             workspace: { id: workspaceId },
             deviceId: device.deviceName,
-            severity: 'high',
+            // Ingestion stores severity upper-case (safeSeverity); older rows may be lower-case.
+            severity: In(['HIGH', 'CRITICAL', 'high', 'critical']),
           },
         }),
       ]);

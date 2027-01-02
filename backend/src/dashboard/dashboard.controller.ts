@@ -7,7 +7,8 @@ import { WorkspaceRoles } from '../alert/guard/workspace-roles.decorator.js';
 import { Role } from '../user/enum/role.js';
 
 @ApiTags('Dashboard')
-@Controller('workspace/:workspaceId/dashboard')
+// Guide section 8: overview/activity/risk/sensitive-data are O/A/M/V; alerts and policy-performance are O/A/M.
+@Controller(['workspaces/:workspaceId/dashboard', 'workspace/:workspaceId/dashboard'])
 @UseGuards(JwtGuard, WorkspaceRoleGuard)
 export class DashboardController {
   constructor(private readonly dashboardService: DashboardService) {}
@@ -37,13 +38,13 @@ export class DashboardController {
   }
 
   @Get('/alerts')
-  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
+  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER)
   async getAlerts(@Param('workspaceId', ParseIntPipe) workspaceId: number){
     return await this.dashboardService.getAlert(workspaceId);
   }
 
   @Get('/policy-performance')
-  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
+  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER)
   async getPolicyPerformance(@Param('workspaceId', ParseIntPipe) workspaceId: number){
     return await this.dashboardService.getPolicyPerformance(workspaceId);
   }

@@ -13,8 +13,9 @@ import { GlobalSearchDto } from './dto/global-search.dto.js';
 export class MonitoringSearchController {
   constructor(private readonly service: MonitoringSearchService) {}
 
+  // Guide section 8: monitoring coverage is O/A/M.
   @ApiOperation({ summary: 'View overall monitoring coverage and gaps for a workspace' })
-  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
+  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER)
   @Get('monitoring/coverage')
   async getWorkspaceCoverage(
     @Param('workspaceId', ParseIntPipe) workspaceId: number,
@@ -23,7 +24,7 @@ export class MonitoringSearchController {
   }
 
   @ApiOperation({ summary: 'View monitoring coverage for a single device (by ID or deviceName)' })
-  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
+  @WorkspaceRoles(Role.OWNER, Role.ADMIN, Role.MEMBER)
   @Get('monitoring/coverage/:deviceId')
   async getDeviceCoverage(
     @Param('workspaceId', ParseIntPipe) workspaceId: number,

@@ -11,10 +11,11 @@ import { Workspaces } from '../workspace/entity/workspaces.js';
 import { WorkspaceMembers } from '../workspace-member/entity/workspace-members.js';
 import { EmailModule } from '../email/email.module.js';
 import { AuditLogsModule } from '../audit-logs/audit-logs.module.js';
+import { RiskFinding } from '../risk-finding/entities/risk-finding.entity.js';
 
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Alerts, AlertHistories, Users, Workspaces, WorkspaceMembers]), EmailModule,AuditLogsModule],
+  imports: [TypeOrmModule.forFeature([Alerts, AlertHistories, Users, Workspaces, WorkspaceMembers, RiskFinding]), EmailModule,AuditLogsModule],
   controllers: [AlertController],
   providers: [AlertService, AlertNotificationService, WorkspaceRoleGuard],
   exports: [AlertService, WorkspaceRoleGuard]

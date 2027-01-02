@@ -4,7 +4,6 @@ import { Events } from '../events/entities/event.entity.js';
 import { MoreThanOrEqual, Repository } from 'typeorm';
 import { Alerts } from '../alert/entities/alerts.entity.js';
 import { Findings } from '../finding/entities/finding.entity.js';
-import { RiskFindingService } from '../risk-finding/risk-finding.service.js';
 import { RiskFinding } from '../risk-finding/entities/risk-finding.entity.js';
 import { PolicyDecision } from '../policy-decision/entities/policy-decision.entity.js';
 import { Integrations } from '../integrations/entities/integration.entity.js';
