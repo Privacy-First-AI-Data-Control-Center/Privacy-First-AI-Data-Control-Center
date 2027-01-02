@@ -282,7 +282,7 @@ it('sends only generic opt-in notifications and locks a shared session', async (
 async function openVersionPreview() {
   const fetcher = setup('/simulator', {
     '/workspaces/5/devices': [],
-    '/workspaces/5/policy': [{ id: 4, name: 'Synthetic', status: 'DISABLED' }],
+    '/workspaces/5/policy': [{ id: 4, name: 'Synthetic', status: 'DISABLED' }, { id: 7, name: 'Other', status: 'ACTIVE' }],
     '/workspaces/5/policy/4/versions': [{ id: 12, versionNumber: 3 }],
     '/workspaces/5/policy/4/test': { versionId: 12, decision: 'ALLOW', reason: 'No rule matched' },
   }, 'MEMBER');
@@ -291,6 +291,46 @@ async function openVersionPreview() {
   await screen.findByText('v3 (Latest)');
   return fetcher;
 }
+it('locks version previews when the next policy cannot load versions', async () => {
+  const fetcher = await openVersionPreview();
+  fireEvent.change(screen.getByLabelText('Target Policy'), { target: { value: '7' } });
+  await screen.findByText('Policy version test failed');
+  expect(screen.queryByText('v3 (Latest)')).toBeNull();
+  const run = screen.getByText('Test Policy Version');
+  expect(run).toBeDisabled();
+  fireEvent.submit(run.closest('form')!);
+  expect(fetcher.mock.calls.some(([u]) => u.endsWith('/7/test'))).toBe(false);
+  fireEvent.change(screen.getByLabelText('Target Policy'), { target: { value: '4' } });
+  await screen.findByText('v3 (Latest)');
+  expect(screen.getByText('Test Policy Version')).toBeEnabled();
+});
+it('discards late version previews after leaving the tab', async () => {
+  const fetcher = await openVersionPreview();
+  let finish!: (response: Response) => void;
+  fetcher.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+  fireEvent.click(screen.getByText('Test Policy Version'));
+  fireEvent.click(screen.getByRole('tab', { name: /Workspace Simulation/ }));
+  finish(Response.json({ versionId: 12, decision: 'ALLOW', reason: 'Discarded preview' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Test Specific Policy Version' }));
+  await screen.findByText('v3 (Latest)');
+  expect(screen.queryByText('Discarded preview')).toBeNull();
+  expect(screen.getByText('Test Policy Version')).toBeEnabled();
+});
+it('does not request version previews or policy lists for viewers', async () => {
+  const fetcher = setup('/simulator', { '/workspaces/5/devices': [] }, 'VIEWER');
+  await login();
+  fireEvent.click(await screen.findByRole('tab', { name: 'Test Specific Policy Version' }));
+  await screen.findByText(/Single-policy version test requires/);
+  expect(fetcher.mock.calls.some(([url]) => url.includes('/policy'))).toBe(false);
+});
+it('distinguishes failed policy loading from an empty list for version previews', async () => {
+  setup('/simulator', { '/workspaces/5/devices': [] }, 'MEMBER');
+  await login();
+  fireEvent.click(await screen.findByRole('tab', { name: 'Test Specific Policy Version' }));
+  await waitFor(() => expect(screen.queryByText('Loading workspace policies…')).toBeNull());
+  expect(screen.queryByText('No policies available to test')).toBeNull();
+  expect(screen.getByText(/Failed to load workspace policies/)).toBeVisible();
+});
 it('rejects version previews for a different snapshot', async () => {
   const fetcher = await openVersionPreview();
   fetcher.mockResolvedValueOnce(Response.json({ versionId: 11, decision: 'ALLOW', reason: 'Wrong snapshot' }));

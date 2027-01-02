@@ -1,6 +1,6 @@
 import {useLive} from '../lib/live';
 import type {Device} from '../types/api';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useRef, useEffect, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -138,6 +138,11 @@ const PATH_CLASS_OPTIONS = [
 const COMMAND_RISK_OPTIONS = ['', 'low', 'medium', 'high', 'critical'] as const;
 
 export function SimulatorPage() {
+  const { activeWorkspaceId, activeRole } = useWorkspace();
+  return <WorkspaceSimulator key={`${activeWorkspaceId}:${activeRole}`} />;
+}
+
+function WorkspaceSimulator() {
   const { activeWorkspace, activeWorkspaceId, activeRole } = useWorkspace();
   const canTestSinglePolicy = hasPermission(activeRole, 'policies:simulate');
 
@@ -177,29 +182,28 @@ export function SimulatorPage() {
   const [testError, setTestError] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<TestPolicyResponse | null>(null);
 
-  const loadPoliciesForTest = useCallback(async () => {
-    if (!activeWorkspaceId) return;
-    setPoliciesLoading(true);
-    setTestError(null);
-    try {
-      const list = await apiClient.policies.list(activeWorkspaceId);
-      const normalized = Array.isArray(list) ? list : [];
-      setPolicies(normalized);
-      if (normalized.length > 0 && selectedPolicyId === '') {
-        setSelectedPolicyId(normalized[0].id);
-      }
-    } catch (err) {
-      setTestError(getApiErrorMessage(err, 'Failed to load workspace policies'));
-    } finally {
-      setPoliciesLoading(false);
-    }
-  }, [activeWorkspaceId, selectedPolicyId]);
-
+  const previewSession = useRef(0);
   useEffect(() => {
-    if (mode === 'policy' && activeWorkspaceId) {
-      void loadPoliciesForTest();
-    }
-  }, [mode, activeWorkspaceId, loadPoliciesForTest]);
+    setTestingPolicy(false);
+    setTestResult(null);
+    setTestError(null);
+    setSelectedPolicyId('');
+    setPolicies([]);
+    if (mode !== 'policy' || !activeWorkspaceId || !canTestSinglePolicy) return;
+    const session = previewSession.current;
+    setPoliciesLoading(true);
+    void apiClient.policies.list(activeWorkspaceId).then(list => {
+      if (session !== previewSession.current) return;
+      const policies = Array.isArray(list) ? list : [];
+      setPolicies(policies);
+      setSelectedPolicyId(policies[0]?.id ?? '');
+    }).catch(() => {
+      if (session === previewSession.current) setTestError('Failed to load workspace policies. Reopen this tab to retry.');
+    }).finally(() => {
+      if (session === previewSession.current) setPoliciesLoading(false);
+    });
+    return () => { previewSession.current++; };
+  }, [mode, activeWorkspaceId, canTestSinglePolicy]);
 
   useEffect(() => {
     if (mode !== 'policy' || !activeWorkspaceId || selectedPolicyId === '') {
@@ -210,6 +214,9 @@ export function SimulatorPage() {
 
     let cancelled = false;
     async function loadVersions() {
+      setVersions([]);
+      setSelectedVersionId('');
+      setTestError(null);
       setVersionsLoading(true);
       try {
         const list = await apiClient.policies.versions(
@@ -318,7 +325,8 @@ export function SimulatorPage() {
 
   const handleRunPolicyTest = async (event: FormEvent) => {
     event.preventDefault();
-    if (!activeWorkspaceId || selectedPolicyId === '' || !canTestSinglePolicy) {
+    if (!activeWorkspaceId || selectedPolicyId === '' || !canTestSinglePolicy ||
+        testingPolicy || versionsLoading || selectedVersionId === '') {
       return;
     }
 
@@ -328,12 +336,13 @@ export function SimulatorPage() {
       .filter(Boolean);
 
     const payload: TestPolicyRequest = {
-      ...(selectedVersionId !== '' ? { versionId: Number(selectedVersionId) } : {}),
+      versionId: selectedVersionId,
       ...(testEventType.trim() ? { eventType: testEventType.trim() } : {}),
       ...(testIntegration.trim() ? { integration: testIntegration.trim() } : {}),
       ...(sensitiveList.length > 0 ? { sensitiveTypes: sensitiveList } : {}),
     };
 
+    const session = previewSession.current;
     setTestingPolicy(true);
     setTestResult(null);
     setTestError(null);
@@ -343,19 +352,21 @@ export function SimulatorPage() {
         Number(selectedPolicyId),
         payload,
       );
-      if (payload.versionId !== undefined && response.versionId !== payload.versionId) {
+      if (session !== previewSession.current) return;
+      if (response.versionId !== payload.versionId) {
         setTestError('The server returned a different version. Reselect the version and try again.');
         return;
       }
       setTestResult(response);
     } catch (err) {
+      if (session !== previewSession.current) return;
       setTestError(
         err instanceof ApiError && err.statusCode === 409
           ? 'Version conflict. Check the selected version before retrying.'
           : 'Could not test this version. Check the inputs and try again.',
       );
     } finally {
-      setTestingPolicy(false);
+      if (session === previewSession.current) setTestingPolicy(false);
     }
   };
 
@@ -923,6 +934,8 @@ export function SimulatorPage() {
                   </div>
                 ) : policiesLoading ? (
                   <LoadingState compact label="Loading workspace policies…" />
+                ) : policies.length === 0 && testError ? (
+                  <ErrorBanner title="Policy list unavailable" message={testError} />
                 ) : policies.length === 0 ? (
                   <EmptyState
                     icon={<ShieldCheck className="h-5 w-5" />}
@@ -988,7 +1001,7 @@ export function SimulatorPage() {
                           className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 disabled:opacity-60"
                         >
                           {versions.length === 0 ? (
-                            <option value="">Latest version</option>
+                            <option value="">{versionsLoading ? 'Loading versions…' : 'No versions available'}</option>
                           ) : (
                             versions.map((ver, idx) => (
                               <option key={ver.id} value={ver.id}>
@@ -1055,7 +1068,7 @@ export function SimulatorPage() {
                     <div className="flex justify-end border-t border-slate-100 pt-4">
                       <button
                         type="submit"
-                        disabled={testingPolicy || selectedPolicyId === ''}
+                        disabled={testingPolicy || versionsLoading || selectedPolicyId === '' || selectedVersionId === ''}
                         className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-500 disabled:opacity-50"
                       >
                         <Play className="h-3.5 w-3.5" />
