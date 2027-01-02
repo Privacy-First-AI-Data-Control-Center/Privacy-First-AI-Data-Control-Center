@@ -10,7 +10,7 @@ describe('PolicyService test & workspace simulator', () => {
       findOne: vi.fn(async ({ where }: { where: { id: number } }) =>
         policies.find((p: any) => p.id === where.id) ?? null,
       ),
-      save: vi.fn(),
+      save: vi.fn(async () => ({id:1})),
       update: vi.fn(),
       softDelete: vi.fn(),
     };
@@ -21,7 +21,8 @@ describe('PolicyService test & workspace simulator', () => {
         }
         return Object.values(versionsByPolicyId).find((v: any) => v.id === where.id) ?? null;
       }),
-      save: vi.fn(),
+      save: vi.fn(async () => ({id:3})),
+      findOneOrFail: vi.fn(async () => ({id:3})),
     };
     const ruleRepo = {
       save: vi.fn(),
@@ -41,6 +42,47 @@ describe('PolicyService test & workspace simulator', () => {
       ruleRepo,
     };
   };
+
+  it.each(['create','update','enable','rollback'])('rejects incompatible metadata before %s publishes a version', async action => {
+    const status = PolicyStatus.ACTIVE;
+    const rule = { ruleType: RuleType.SENSITIVE_DATA, effect: RuleEffect.BLOCK,
+      condition: action === 'create' ? {pathClass:'ENV_FILE'} : action === 'update' ? {commandRiskLevels:['high']} :
+        action === 'enable' ? {pathClasses:['ENV_FILE']} : {commandRiskLevel:'high'} };
+    const latest = {id:2, versionNumber:2, policy_rules:[rule]};
+    const {service,policyRepo,versionRepo} = makeService([{id:1,status:action==='enable'?PolicyStatus.DISABLED:status}],{1:latest});
+    vi.spyOn(service,'findOneVersion').mockResolvedValue({...latest,id:1} as never);
+    const pending = action==='create' ? service.create(5,{name:'Test',description:'',priority:0,status,rules:[rule]},3)
+      : action==='update' ? service.update(5,1,{rules:[rule]},3)
+      : action==='enable' ? service.enable(5,1) : service.activeVersion(5,1,1,3);
+    await expect(pending).rejects.toThrow(/connected agent/);
+    expect(policyRepo.save).not.toHaveBeenCalled();
+    expect(policyRepo.update).not.toHaveBeenCalled();
+    expect(versionRepo.save).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {paths:Array(100).fill('demo'), keywords:'extra'}, {commandPattern:'a'.repeat(257)},
+    {regex:'  '}, {blockedFiles:[]}, {pattern:42},
+  ])('refuses invalid pattern dimensions before publishing %#', async condition => {
+    const {service,policyRepo} = makeService([{id:1,status:PolicyStatus.DISABLED}],{1:{policy_rules:[{condition}]}});
+    await expect(service.enable(5,1)).rejects.toThrow(/100 patterns/);
+    expect(policyRepo.update).not.toHaveBeenCalled();
+  });
+
+  it('accepts exactly 100 patterns of 256 characters', async () => {
+    const condition = {patterns:Array(100).fill('a'.repeat(256))};
+    const {service,policyRepo} = makeService([{id:1,status:PolicyStatus.DISABLED}],{1:{policy_rules:[{condition}]}});
+    await service.enable(5,1);
+    expect(policyRepo.update).toHaveBeenCalled();
+  });
+
+  it('publishes supported rules alongside disabled metadata rules', async () => {
+    const {service,policyRepo} = makeService([{id:1,status:PolicyStatus.DISABLED}],{1:{policy_rules:[
+      {enabled:true,condition:{sensitiveTypes:['ENV_FILE']}}, {enabled:false,condition:{pathClass:'ENV_FILE'}},
+    ]}});
+    await service.enable(5,1);
+    expect(policyRepo.update).toHaveBeenCalledWith(1,{status:PolicyStatus.ACTIVE});
+  });
 
   it('evaluates synthetic metadata against all active policies and returns highest-precedence decision without persistence', async () => {
     const activePolicies = [

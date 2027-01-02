@@ -50,6 +50,11 @@ function toNormalizedStringList(value: unknown): string[] {
   return [];
 }
 
+const localPatterns = [
+  'filePatterns', 'filePattern', 'blockedFiles', 'paths', 'commandPatterns',
+  'commandPattern', 'blockedCommands', 'pattern', 'patterns', 'regex', 'keywords',
+];
+
 @Injectable()
 export class PolicyService {
   private readonly logger = new Logger(PolicyService.name);
@@ -61,11 +66,40 @@ export class PolicyService {
     private readonly emailService: EmailService,
   ) {}
 
+  private checkPublication(status: PolicyStatus, rules: Pick<CreatePolicyRuleDto, 'enabled' | 'condition'>[]) {
+    if (status !== PolicyStatus.ACTIVE) return;
+    for (const [index, rule] of rules.entries()) {
+      if (rule.enabled === false) continue;
+      let total = 0;
+      for (const key of localPatterns) {
+        if (!Object.prototype.hasOwnProperty.call(rule.condition, key)) continue;
+        const raw = rule.condition[key];
+        const values = Array.isArray(raw) ? raw : [raw];
+        total += values.length;
+        if (!values.length || total > 100 || values.some(value =>
+          typeof value !== 'string' || !value.trim() || value.trim().length > 256)) {
+          throw new BadRequestException(
+            `Rule #${index + 1} allows up to 100 patterns across all groups. Each supplied group needs text patterns of 1–256 characters.`,
+          );
+        }
+      }
+    }
+    const unsupported = ['pathClass', 'pathClasses', 'commandRiskLevel', 'commandRiskLevels'];
+    const index = rules.findIndex(rule => rule.enabled !== false &&
+      unsupported.some(key => Object.prototype.hasOwnProperty.call(rule.condition, key)));
+    if (index !== -1) {
+      throw new BadRequestException(
+        `Rule #${index + 1} cannot be published. The connected agent does not support path class or command risk filters. Edit the rule before publishing.`,
+      );
+    }
+  }
+
   async create(
     worksapceId: number,
     dto: CreatePolicyDto,
     userId: number,
   ): Promise<Policies & { currentVersion: PolicyVersions }> {
+    this.checkPublication(dto.status, dto.rules ?? []);
     const policy = await this.policyRepo.save({
       workspace: { id: worksapceId },
       Users: { id: userId },
@@ -110,9 +144,10 @@ export class PolicyService {
       throw new BadRequestException('Policy is archived');
     }
     const { rules, ...fields } = dto;
-    await this.policyRepo.save({ id: policyId, ...fields });
     const latest = policy.currentVersion;
     const newRules = rules ?? this.copyRules(latest?.policy_rules ?? []);
+    this.checkPublication(fields.status ?? policy.status, newRules);
+    await this.policyRepo.save({ id: policyId, ...fields });
     return this.createVersion(policyId, (latest?.versionNumber ?? 0) + 1, newRules, userId);
   }
 
@@ -139,6 +174,7 @@ export class PolicyService {
     if (policy.status === PolicyStatus.ARCHIVED) {
       throw new BadRequestException('Policy is archived');
     }
+    this.checkPublication(PolicyStatus.ACTIVE, policy.currentVersion.policy_rules);
     await this.policyRepo.update(policyId, { status: PolicyStatus.ACTIVE });
     return this.findOne(worksapceId, policyId);
   }
@@ -196,6 +232,7 @@ export class PolicyService {
     const version = await this.findOneVersion(workspaceId, policyId, versionId);
     const latest = policy.currentVersion;
     if (latest.id == version.id) return latest;
+    this.checkPublication(policy.status, version.policy_rules);
     const newVersion = await this.createVersion(
       policyId,
       latest.versionNumber + 1,
@@ -284,10 +321,6 @@ export class PolicyService {
 
     let winner: { policy: Policies; rule: PolicyRules } | null = null;
     let skippedPatternRules = 0;
-    const localPatterns = [
-      'filePatterns', 'filePattern', 'blockedFiles', 'paths', 'commandPatterns',
-      'commandPattern', 'blockedCommands', 'pattern', 'patterns', 'regex', 'keywords',
-    ];
 
     for (const policy of activePolicies) {
       const latestVersion = await this.versionRepo.findOne({

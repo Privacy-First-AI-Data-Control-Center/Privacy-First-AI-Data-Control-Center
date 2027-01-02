@@ -75,11 +75,14 @@ interface RuleDraft {
   effect: RuleEffect;
   filePatterns: string;
   commandPatterns: string;
+  patterns: string;
   sensitiveTypes: string;
   scope: Scope;
   original?: PolicyRule;
   tools: string;
   eventTypes: string;
+  pathClasses: string;
+  commandRiskLevels: string;
   position: number;
   enabled: boolean;
 }
@@ -91,10 +94,13 @@ function createEmptyRuleDraft(position: number): RuleDraft {
     effect: 'BLOCK',
     filePatterns: '',
     commandPatterns: '',
+    patterns: '',
     sensitiveTypes: '',
     scope: {deviceIds:[], connectors:[]},
     tools: '',
     eventTypes: '',
+    pathClasses: '',
+    commandRiskLevels: '',
     position,
     enabled: true,
   };
@@ -106,19 +112,49 @@ function strings(value:unknown):string[]{
 const conditionKeys = {
   sensitiveTypes: ['sensitiveTypes', 'sensitiveType', 'categories'],
   eventTypes: ['eventTypes', 'eventType'],
+  pathClasses: ['pathClasses', 'pathClass'],
+  commandRiskLevels: ['commandRiskLevels', 'commandRiskLevel'],
   tools: ['toolNames', 'tools', 'toolName'],
-  filePatterns: ['filePatterns'],
-  commandPatterns: ['commandPatterns'],
+  filePatterns: ['filePatterns','filePattern','blockedFiles','paths'],
+  commandPatterns: ['commandPatterns','commandPattern','blockedCommands'],
+  patterns: ['patterns','pattern','regex','keywords'],
 } as const;
+const patternLabels = {filePatterns:'File Patterns', commandPatterns:'Command Patterns', patterns:'General Patterns'} as const;
+const patternFields = Object.keys(patternLabels) as (keyof typeof patternLabels)[];
+function patternLines(text: string) {
+  return text.split('\n').map(item => item.trim()).filter(Boolean);
+}
 function conditionText(condition: Record<string, unknown>, field: keyof typeof conditionKeys) {
-  return conditionKeys[field].flatMap(key => strings(condition[key])).join(', ');
+  return conditionKeys[field].flatMap(key => strings(condition[key])).join(Object.hasOwn(patternLabels,field) ? '\n' : ', ');
 }
 function editDraft(rule:PolicyRule,index:number):RuleDraft {
  const c=rule.condition;
  return {...createEmptyRuleDraft(index),original:rule,ruleType:rule.ruleType,effect:rule.effect,position:rule.position,enabled:rule.enabled,
- filePatterns:strings(c.filePatterns).join(', '), commandPatterns:strings(c.commandPatterns).join(', '),
+ filePatterns:conditionText(c,'filePatterns'), commandPatterns:conditionText(c,'commandPatterns'), patterns:conditionText(c,'patterns'),
  sensitiveTypes:conditionText(c,'sensitiveTypes'),eventTypes:conditionText(c,'eventTypes'),tools:conditionText(c,'tools'),
+ pathClasses:conditionText(c,'pathClasses'),
+ commandRiskLevels:conditionText(c,'commandRiskLevels'),
  scope:{deviceIds:strings(c.deviceIds),connectors:Array.from(new Set([...strings(c.connectors),...strings(c.integrations),...strings(c.connector)]))}};
+}
+function MetadataChoices({title, options, value, onChange}: {
+  title: string; options: string[]; value: string; onChange: (value: string) => void;
+}) {
+  const selected = new Set(parseCsvList(value).map(item => options.find(option => option.toLowerCase() === item.toLowerCase()) ?? item));
+  return <fieldset className="mb-3 min-w-0 text-sm">
+    <legend className="font-semibold">{title} (any if none selected)</legend>
+    <div className="grid gap-1 sm:grid-cols-2">
+      {[...new Set([...options, ...selected])].map(item => (
+        <label key={item} className="flex min-h-10 items-center gap-2 rounded border px-2 text-xs [overflow-wrap:anywhere]">
+          <input type="checkbox" checked={selected.has(item)} onChange={event => {
+            const next = new Set(selected);
+            if (event.target.checked) next.add(item); else next.delete(item);
+            onChange([...next].join(', '));
+          }} />
+          {item}
+        </label>
+      ))}
+    </div>
+  </fieldset>;
 }
 function parseCsvList(raw: string): string[] {
   return raw
@@ -533,8 +569,15 @@ function WorkspacePolicies() {
     );
   };
 
+  const invalidPatterns = new Set(ruleDrafts.filter(draft => {
+    if (createStatus !== 'ACTIVE' || !draft.enabled) return false;
+    const patterns = patternFields.flatMap(field => patternLines(draft[field]));
+    return patterns.length > 100 || patterns.some(item => item.length > 256);
+  }).map(draft => draft.id));
+
   const handleCreatePolicy = async (event: FormEvent) => {
     event.preventDefault();
+    if (invalidPatterns.size) return;
     if (!activeWorkspaceId || !canManage) return;
 
     const trimmedName = createName.trim();
@@ -551,11 +594,18 @@ function WorkspacePolicies() {
       delete condition.connector;
       delete condition.connectors;
       delete condition.deviceIds;
-      for(const field of ['filePatterns','commandPatterns','sensitiveTypes','eventTypes','tools'] as const){
+      for(const field of Object.keys(conditionKeys) as (keyof typeof conditionKeys)[]){
         if(draft[field]===conditionText(condition,field))continue;
-        const items=parseCsvList(draft[field]);
+        const items = Object.hasOwn(patternLabels,field)
+          ? patternLines(draft[field])
+          : parseCsvList(draft[field]);
         for (const key of conditionKeys[field]) delete condition[key];
         if(items.length)condition[conditionKeys[field][0]]=items;
+      }
+      if (createStatus === 'ACTIVE' && draft.enabled &&
+          [...conditionKeys.pathClasses, ...conditionKeys.commandRiskLevels].some(key => Object.hasOwn(condition, key))) {
+        setCreateError(`Rule #${idx + 1} cannot be published. Replace path class and command risk filters with supported conditions, or save the policy as DISABLED.`);
+        return;
       }
       if(draft.scope.connectors.length)condition.connectors=draft.scope.connectors;
       if(draft.scope.deviceIds.length)condition.deviceIds=draft.scope.deviceIds;
@@ -1190,7 +1240,7 @@ function WorkspacePolicies() {
             <button
               type="submit"
               form="create-policy-form"
-              disabled={creating}
+              disabled={creating || invalidPatterns.size > 0}
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-500 disabled:opacity-50"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -1294,8 +1344,7 @@ function WorkspacePolicies() {
                   Policy Rules ({ruleDrafts.length})
                 </h4>
                 <p className="text-[11px] text-slate-500">
-                  Separate multiple match values with commas (e.g.,{' '}
-                  <code className="font-mono">.env*, *.pem</code>).
+                  Separate categories, event types and action names with commas. Enter patterns one per line.
                 </p>
               </div>
               <button
@@ -1478,6 +1527,9 @@ function WorkspacePolicies() {
                     </div>
 
                     <div className="sm:col-span-2">
+                      <p className="mb-2 text-sm text-amber-950">The connected agent rejects policy downloads containing path classes or command risk levels. Workspace simulation understands these filters, but they are not device controls.</p>
+                      <MetadataChoices title="Path classes" options={['ENV_FILE','SSH_KEY_FILE','PRIVATE_KEY_FILE','CLOUD_CREDENTIAL_FILE','SYSTEM_AUTH_FILE','CONFIG_FILE','SOURCE_FILE','OTHER_FILE']} value={draft.pathClasses} onChange={value=>updateRuleDraft(draft.id,'pathClasses',value)} />
+                      <MetadataChoices title="Command risk levels" options={['normal','elevated','high']} value={draft.commandRiskLevels} onChange={value=>updateRuleDraft(draft.id,'commandRiskLevels',value)} />
                       <RuleScope devices={devices} scope={draft.scope} onChange={scope=>updateRuleDraft(draft.id,'scope',scope)} />
                       {draft.effect === 'BLOCK' && (!draft.scope.deviceIds.length || !draft.scope.connectors.length) && (
                         <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
@@ -1488,51 +1540,25 @@ function WorkspacePolicies() {
                         <input className="block w-full rounded border p-2" value={draft.tools} onChange={e=>updateRuleDraft(draft.id,'tools',e.target.value)} placeholder="Read, Edit, Bash" />
                       </label>
                     </div>
-                    <div>
-                      <label
-                        htmlFor={`rule-files-${draft.id}`}
-                        className="block text-[11px] font-semibold text-slate-600"
-                      >
-                        File Patterns
+                    <p id={`pattern-help-${draft.id}`} className="text-sm sm:col-span-2">
+                      Enter one pattern per line. Commas stay inside a pattern. Any pattern can match.
+                      General patterns check paths, commands and inspected content when available. All three groups also check request text on the device.
+                      Workspace simulation skips rules with patterns.
+                    </p>
+                    {invalidPatterns.has(draft.id) && (
+                      <p role="alert" id={`pattern-error-${draft.id}`} className="text-sm text-red-800 sm:col-span-2">
+                        Use at most 100 patterns across this rule, each up to 256 characters, or save as DISABLED.
+                      </p>
+                    )}
+                    {patternFields.map(field => (
+                      <label key={field} className="min-w-0 text-sm font-semibold sm:col-span-2">
+                        {patternLabels[field]}
+                        <textarea rows={3} aria-invalid={invalidPatterns.has(draft.id)}
+                          aria-describedby={invalidPatterns.has(draft.id) ? `pattern-error-${draft.id}` : `pattern-help-${draft.id}`}
+                          value={draft[field]} onChange={e => updateRuleDraft(draft.id,field,e.target.value)}
+                          className="mt-1 block w-full rounded-lg border border-slate-300 bg-white p-2 font-mono text-sm font-normal text-slate-900" />
                       </label>
-                      <input
-                        id={`rule-files-${draft.id}`}
-                        type="text"
-                        value={draft.filePatterns}
-                        onChange={(e) =>
-                          updateRuleDraft(
-                            draft.id,
-                            'filePatterns',
-                            e.target.value,
-                          )
-                        }
-                        placeholder=".env*, *.pem, id_rsa, credentials.json"
-                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
-                      />
-                    </div>
-
-                    <div className="sm:col-span-2">
-                      <label
-                        htmlFor={`rule-commands-${draft.id}`}
-                        className="block text-[11px] font-semibold text-slate-600"
-                      >
-                        Command Patterns
-                      </label>
-                      <input
-                        id={`rule-commands-${draft.id}`}
-                        type="text"
-                        value={draft.commandPatterns}
-                        onChange={(e) =>
-                          updateRuleDraft(
-                            draft.id,
-                            'commandPatterns',
-                            e.target.value,
-                          )
-                        }
-                        placeholder="rm -rf, chmod 777, curl | sh"
-                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
-                      />
-                    </div>
+                    ))}
                   </div>
                 </div>
               ))}
