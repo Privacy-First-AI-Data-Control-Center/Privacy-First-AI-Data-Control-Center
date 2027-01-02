@@ -54,7 +54,7 @@ export function ProtectionSettings({workspaceId,canManage}:{workspaceId:number;c
   },[path]);
   useEffect(()=>{
     void load();
-    const offline=()=>setStale(true);
+    const offline=()=>{++sequence.current;setStale(true);};
     window.addEventListener('offline',offline);
     return ()=>{++sequence.current;window.removeEventListener('offline',offline);};
   },[load]);
@@ -98,8 +98,8 @@ export function ProtectionSettings({workspaceId,canManage}:{workspaceId:number;c
           <h3 className="font-semibold">Device policy · {data.version}</h3>
           {!data.devices.length&&<p>No active devices enrolled.</p>}
           {data.devices.map(d=>{
-            const status=busy||stale?'Unverified':d.sync==='failed'?'Failed':d.sync==='stale'?'Stale':
-              d.sync!=='pending'&&d.active&&d.reportedVersion===data.version?'Active':'Pending';
+            const status=busy||stale||!d.sync?'Unverified':d.sync==='failed'?'Failed':d.sync==='stale'?'Stale':
+              d.sync==='applied'&&d.active&&d.reportedVersion===data.version?'Active':'Pending';
             return <article key={d.deviceId} className="rounded-lg bg-slate-50 p-3">
               <div className="flex flex-wrap justify-between gap-2"><b>Device #{d.deviceId}</b>
                 <strong className={status==='Active'?'text-teal-800':status==='Failed'?'text-red-800':'text-amber-800'}>{status} · {titles[d.desired.mode]}</strong>

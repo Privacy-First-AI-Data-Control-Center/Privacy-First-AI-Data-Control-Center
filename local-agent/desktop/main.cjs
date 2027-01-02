@@ -125,6 +125,33 @@ async function manageRules(event, input) {
   if (rulesBusy || process.platform !== 'linux' || !trusted()) return failed;
   rulesBusy = true;
   try {
+    if (input.op === 'computer') {
+      const {response} = await dialog.showMessageBox(win, {
+        type:'question',buttons:['Cancel','Allow scanned reads'],defaultId:0,cancelId:0,
+        message:'Allow Antigravity to search and read eligible files in Moderate mode?',
+        detail:'Includes Home and eligible connected data drives for all AGY sessions on this device and workspace. Ordinary text can reach the AI. The local detector masks personal data but may miss some. Blocks and Strict limits remain. No extra writes. This replaces the project selection and persists across restarts until you remove access.',
+      });
+      if (response !== 1 || !trusted()) return {cancelled:true};
+      const result = await call('rules',{op:'computer',confirm:true});
+      return trusted() ? result : failed;
+    }
+    if (input.op === 'project' || input.op === 'clearProject') {
+      // Grant only a native dialog selection. Never accept a renderer-supplied path.
+      let folder = null;
+      if (input.op === 'project') {
+        const choice = await dialog.showOpenDialog(win, {title:'Choose one project for scanned reads',
+          properties:['openDirectory'],buttonLabel:'Review folder'});
+        if (!trusted() || choice.canceled || choice.filePaths?.length !== 1) return {cancelled:true};
+        folder = choice.filePaths[0];
+        if (typeof folder !== 'string' || !folder || /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(folder)) return failed;
+        const {response} = await dialog.showMessageBox(win, {type:'question',buttons:['Cancel','Allow scanned reads'],
+          defaultId:0,cancelId:0,message:'Allow Antigravity to read this project for this session?',
+          detail:`${folder}\n\nIncludes subfolders. Normal and Moderate only. Scanned text up to 32 KiB per file. No new write permissions. Hidden files, links, credentials and blocked paths stay denied. Replaces your previous read access, including computer reads.`});
+        if (response !== 1 || !trusted()) return {cancelled:true};
+      }
+      const result = await call('rules',{op:'project',folder});
+      return trusted() ? result : failed;
+    }
     if (input.op === 'choose') {
       const picked = await dialog.showOpenDialog(win, {title:'Block folders for Antigravity',
         properties:['openDirectory','multiSelections'],buttonLabel:'Add to block list'});

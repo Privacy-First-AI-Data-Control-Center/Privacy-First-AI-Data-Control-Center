@@ -59,6 +59,39 @@ try {
   await page.locator('input[type=text]').first().fill(username);
   await page.locator('input[type=password]').fill(password);
   await page.locator('button[type=submit]').click();
+  // Only on a disposable stack: this also publishes and disables a synthetic rule.
+  if (process.argv.includes('--policy')) {
+    const button = (name) => page.getByRole('button', { name, exact: true }).first();
+    await page.locator('a[href="/policies"]:visible').first().click();
+    await button('Create Policy').click();
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.locator('#policy-name').fill('Course rule');
+    await page.locator('#policy-status').selectOption('DISABLED');
+    const categories = page.getByPlaceholder(/SENSITIVE_FILE/);
+    await categories.fill('SENSITIVE_FILE');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.getByRole('dialog').getByRole('button', { name: 'Create Policy', exact: true }).click();
+    await button('Publish').click();
+    await button('Disable').waitFor();
+    await button('Inspect').click();
+    await button('Edit policy').click();
+    await categories.fill('ENV_FILE');
+    await button('Save version').click();
+    await page.getByText(/Saved version v2/).waitFor();
+    await button('Inspect').click();
+    await page.getByRole('button', { name: 'Rollback / Activate' }).last().click();
+    await page.getByText(/Activated version snapshot as v3/).waitFor();
+    await button('Disable Policy').click();
+    await button('Publish policy').waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator('a[href="/audit-logs"]:visible').first().click();
+    await page.getByText('policy.EnablePolicy', { exact: true }).waitFor();
+    await page.getByText('policy.DisablePolicy', { exact: true }).waitFor();
+    assert.equal(await page.getByText('policy.ArchivePolicy', { exact: true }).count(), 0);
+    console.log('PASS 360px policy creation, publish, edit, rollback, disable and desktop audit');
+  }
   await page.locator('a[href="/reports"]:visible').first().click();
   await page.getByText('No saved reports yet.').waitFor();
   await page.getByLabel('Title', { exact: true }).fill('Course snapshot');

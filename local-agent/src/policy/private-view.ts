@@ -22,7 +22,7 @@ export async function prepare(text:string,scanner:ActivityScanner, sink:TokenSin
   chunks.push(text.slice(cursor));
   const preview=chunks.join('[PRIVATE]');
   if(Buffer.byteLength(preview)+values.length*64>32768)throw Error();
-  return {preview,commit(){
+  return {preview,spans,commit(){
     let output=chunks[0]!;
     for(const [index,{kind,value}] of values.entries()){
       const token=sink.put(kind,value);

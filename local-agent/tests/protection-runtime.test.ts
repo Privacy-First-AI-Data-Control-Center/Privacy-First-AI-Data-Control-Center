@@ -1,5 +1,5 @@
 import Fastify from 'fastify';
-import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, linkSync, unlinkSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -28,9 +28,10 @@ async function runtime(scoped=true){
   const app=Fastify();
   cleanup.push(async()=>{await app.close();project?.close();rmSync(home,{recursive:true,force:true});});
   let now=Date.now(), data:Record<string,unknown>={};
+  let offline=false;
   const approval=vi.fn();
   const engine=new PolicyEngineService({managed:true,workspaceId:7,deviceId:'42',now:()=>now,
-    backendClient:{fetchActivePolicies:async()=>({ok:true,data}),approval} as never});
+    backendClient:{fetchActivePolicies:async()=>offline?{ok:false}:{ok:true,data},approval} as never});
   const scanner={ready:true,close(){},mask:async(text:string)=>text.replace('qa@example.com','[PRIVATE]'),
     scan:vi.fn(async(values:string[])=>{
       const text=values.join('\n');
@@ -64,8 +65,218 @@ async function runtime(scoped=true){
     return protocol.output('antigravity',result,raw);
   };
   const shell=(CommandLine:string,cwd=home)=>native('run_command',{CommandLine,Cwd:cwd},cwd);
-  return {lastCheck:()=>(app as unknown as {lastAgyCheck?:string}).lastAgyCheck,publish:(mode:string)=>{data={...data,version:'v'+(++revision)+'-1234567890abcdef',issuedAt:new Date(++now).toISOString(),protection:{revision,...state(mode),transitions:[]}}},home,root,sync,engine,hook,native,shell,scanner,queue,approval,advance:(ms:number)=>now+=ms};
+  return {scope:(app as unknown as {localReadScope:unknown}).localReadScope,project,lastCheck:()=>(app as unknown as {lastAgyCheck?:string}).lastAgyCheck,publish:(mode:string)=>{data={...data,version:'v'+(++revision)+'-1234567890abcdef',issuedAt:new Date(++now).toISOString(),protection:{revision,...state(mode),transitions:[]}}},home,root,sync,engine,hook,native,shell,scanner,queue,approval,setOffline:(v:boolean)=>offline=v,advance:(ms:number)=>now+=ms};
 }
+it('refuses cross-folder snapshots when the preview destination is blocked',async()=>{
+ const r=await runtime();await r.sync('moderate');r.project!.allowComputer();
+ const dir=join(r.home,'.state');mkdirSync(dir,{mode:0o700});vi.stubEnv('PFAI_STATE_DIR',dir);
+ const Path=join(r.home,'guide.md');writeFileSync(Path,'Hello',{mode:0o644});
+ expect((await r.native('read_file',{Path})).decision).toBe('allow');
+ writeFileSync(join(dir,'agy-rules.json'),JSON.stringify({revision:1,folders:[r.root],commands:[]}),{mode:0o600});
+ const blocked=await r.native('read_file',{Path});expect(blocked.decision).toBe('deny');expect(blocked.overwrite).toBeUndefined();
+});
+it('pauses computer reads and extended searches on failed sync, then resumes on fresh policy',async()=>{
+ const r=await runtime();await r.sync('moderate');r.project!.allowComputer();
+ const Path=join(r.home,'guide.md');writeFileSync(Path,'Hello',{mode:0o644});
+ const read=()=>r.native('read_file',{Path});const find=()=>r.shell('find / -type f -name guide.md');
+ expect((await read()).decision).toBe('allow');expect((await find()).decision).toBe('allow');
+ r.setOffline(true);const reply=await read();expect(r.engine.status().sync).toBe('failed');
+ expect(reply.decision).toBe('deny');expect((await find()).decision).toBe('deny');
+ r.setOffline(false);expect((await read()).decision).toBe('allow');
+});
+it('removes persisted computer access even after the preview directory becomes unsafe',async()=>{
+ const r=await runtime();const dir=join(r.home,'.state');mkdirSync(dir,{mode:0o700});
+ const open=()=>new ProtectedProject(r.root,true,undefined,{dir,scope:'a'.repeat(64)});
+ const p=open();try{p.allowComputer();chmodSync(r.root,0o755);expect(p.active()).toBe(false);
+  expect(()=>p.selectReadFolder(null)).not.toThrow();
+ }finally{p.close();chmodSync(r.root,0o700);}
+ const other=open();try{expect(other.computerEnabled).toBe(false);}finally{other.close();}
+});
+it('Moderate computer access scans across folders without project selection and switches instantly to Strict',async()=>{
+ const r=await runtime();await r.sync('moderate');
+ const stateDir=join(r.home,'.state');mkdirSync(stateDir,{mode:0o700});vi.stubEnv('PFAI_STATE_DIR',stateDir);
+ const course=join(r.home,'Studies','Course Work','Privacy Project');
+ for(const p of [join(r.home,'Studies'),join(r.home,'Studies','Course Work'),course])chmodSync(p,0o755);
+ const another=join(r.home,'Work');mkdirSync(another,{mode:0o755});
+ const doc=join(course,'guide.md'),mixed=join(another,'notes.txt');
+ writeFileSync(doc,'Course status: Active',{mode:0o644});writeFileSync(mixed,'Contact qa@example.com',{mode:0o644});
+ const read=(Path:string)=>r.native('read_file',{Path},r.home);
+ const initial=await read(doc);expect(initial.decision).toBe('deny');
+ expect(initial.reason).toContain('privacy-project computer');expect(initial.reason).not.toContain('privacy-project .');
+ expect((await r.native('read_file',{Path:doc,extra:'bad'})).reason).toMatch(/format/);
+ const {serveProjects,requestProject}=await import(new URL('../desktop/project-control.mjs',import.meta.url).href);
+ const channel=await serveProjects(stateDir,()=>r.scope);
+ try{
+  const ask=(op:string,fields={})=>requestProject(stateDir,{op,...fields});
+  expect((await ask('computer')).ok).toBe(false);
+  expect((await ask('computer',{confirm:true,folder:r.home})).ok).toBe(false);
+  expect((await ask('computer',{confirm:true})).ok).toBe(true);
+  expect((await ask('status')).computer).toBe(true);
+  expect(r.project!.readFolder).toBe(null);
+  const a=await read(doc);expect(a.decision).toBe('allow');expect(a.overwrite.Path).not.toBe(doc);
+  expect(readFileSync(a.overwrite.Path,'utf8')).toBe('Course status: Active');
+  expect(readFileSync((await read(mixed)).overwrite.Path,'utf8')).toBe('Contact [PRIVATE]');
+  expect(readFileSync(mixed,'utf8')).toBe('Contact qa@example.com');
+  for(const [name,body] of [['.env','fake'],['access.txt','password=synthetic'],['banned.md','plain'],['private.md','plain'],['blocked.md','internalcourse']]){
+   const path=join(another,name);writeFileSync(path,body,{mode:0o644});expect((await read(path)).decision).toBe('deny');
+  }
+  expect((await read('/etc/hosts')).decision).toBe('deny');
+  expect((await read(join(r.home,'alias','guide.md'))).decision).toBe('deny');
+  expect((await r.native('write_file',{Path:join(another,'more.txt'),Content:'new'})).decision).toBe('deny');
+  writeFileSync(join(stateDir,'agy-rules.json'),JSON.stringify({revision:1,folders:[another],commands:[]}),{mode:0o600});
+  expect((await read(mixed)).decision).toBe('deny');expect((await read(doc)).decision).toBe('allow');
+  r.publish('strict');expect((await read(doc)).decision).toBe('deny');
+  r.publish('moderate');expect((await read(doc)).decision).toBe('allow');
+  const original=r.scanner.scan.getMockImplementation()!;
+  r.scanner.scan.mockImplementationOnce(async v=>{await ask('off');return original(v);});
+  expect((await read(doc)).decision).toBe('deny');expect((await ask('status')).computer).toBe(false);
+  expect(()=>readFileSync(a.overwrite.Path)).toThrow();
+ }finally{channel.close();}
+});
+it('computer access supports filtered find / and file searches, including names outside standard project trees',async()=>{
+ const r=await runtime();await r.sync('moderate');
+ const dir=join(r.home,'Examples');mkdirSync(dir,{mode:0o755});
+ for(const file of ['guide.md','banned.md','password.md','.hidden.md','Sample Person.md'])writeFileSync(join(dir,file),'Hello',{mode:0o644});
+ symlinkSync(join(dir,'guide.md'),join(dir,'alias.md'));
+ const command='find / -type f -iname "*.md" 2>/dev/null | head -n 50';
+ expect((await r.shell(command)).decision).toBe('deny');
+ r.project!.allowComputer();
+ for(const c of [command,'find ~ -maxdepth 4 -type f -name "*.md"','find / -name "guide.md"']){
+  const text=(await r.shell(c)).overwrite?.CommandLine;
+  expect(text,c).toContain('Examples/guide.md');
+  expect(text).not.toMatch(/banned|password|hidden|Sample Person|alias/);
+ }
+ expect((await r.shell('find ~ -maxdepth 4 -type d')).overwrite?.CommandLine).not.toContain('guide.md');
+ const course=join(r.home,'STUDY','10th Semester','Advance web technologies','Project','Course Code');
+ mkdirSync(course,{recursive:true,mode:0o755});writeFileSync(join(course,'README.md'),'Course notes',{mode:0o644});
+ for(const c of ['find / -type f -iname "README.md"','find ~ -maxdepth 8 -name "README.md"']){
+   expect((await r.shell(c)).overwrite?.CommandLine,c).toContain('Course Code/README.md');
+ }
+ for(const c of ['find /etc -type f','find / -type f -exec id','find / -type f -delete','cat ~/Examples/guide.md'])expect((await r.shell(c)).decision).toBe('deny');
+ r.publish('strict');expect((await r.shell(command)).decision).toBe('deny');
+});
+it('computer access persists only for the consenting owner device and expires on revocation',async()=>{
+ const r=await runtime();
+ const dir=join(r.home,'.state');mkdirSync(dir,{mode:0o700});
+ const owner={dir,scope:'1'.repeat(64)};
+ const open=(state=owner)=>new ProtectedProject(r.root,true,undefined,state);
+ const a=open();a.allowComputer(true);expect(a.computerEnabled).toBe(true);a.close();
+ const b=open(),c=open({...owner,scope:'2'.repeat(64)});
+ expect(b.computerEnabled).toBe(true);expect(c.computerEnabled).toBe(false);
+ const file=join(dir,'computer-reads-'+owner.scope+'.json');
+ expect(readFileSync(file,'utf8')).not.toContain(r.home);
+ chmodSync(file,0o644);expect(b.computerEnabled).toBe(false);chmodSync(file,0o600);
+ b.selectReadFolder(null);const fresh=open();expect(fresh.computerEnabled).toBe(false);
+ b.close();c.close();fresh.close();
+});
+it('grants a CLI project through the owner channel, not cwd or the native tool',async()=>{
+ const r=await runtime();await r.sync('moderate');
+ const dir=join(r.home,'Studies','Course Work','Privacy Project');chmodSync(dir,0o755);
+ const Path=join(dir,'guide.md');writeFileSync(Path,'Normal work',{mode:0o644});
+ const read=()=>r.native('read_file',{Path},dir);
+ expect((await read()).reason).toMatch(/privacy-project/);
+ const {serveProjects,requestProject}=await import(new URL('../desktop/project-control.mjs',import.meta.url).href);
+ const channel=await serveProjects(r.home,()=>r.scope);
+ try{
+  const ask=(op:string,fields={})=>requestProject(r.home,{op,...fields});
+  expect((await ask('select',{folder:dir})).ok).toBe(false);
+  expect((await ask('select',{folder:r.home,confirm:true})).ok).toBe(false);
+  expect((await ask('select',{folder:dir,confirm:true})).ok).toBe(true);
+  const doc=await read();expect(doc.decision).toBe('allow');expect(doc.overwrite.Path).not.toBe(Path);
+  expect(readFileSync(doc.overwrite.Path,'utf8')).toBe('Normal work');
+  expect((await ask('status')).active).toBe(true);
+  expect((await r.native('write_file',{Path,Content:'no'})).decision).toBe('deny');
+  r.publish('strict');expect((await read()).decision).toBe('deny');
+  expect((await ask('select',{folder:dir,confirm:true})).ok).toBe(false);
+  expect((await ask('off')).ok).toBe(true);r.publish('moderate');expect((await read()).decision).toBe('deny');
+  expect(()=>readFileSync(doc.overwrite.Path)).toThrow();
+ }finally{channel.close();}
+});
+it('CLI project: optional local restore is bound to this file version and owner code, never a tool result',async()=>{
+ const r=await runtime();await r.sync('moderate');
+ const folder=join(r.home,'Studies','Course Work','Privacy Project');chmodSync(folder,0o755);
+ const Path=join(folder,'notes.md');writeFileSync(Path,'Mail qa@example.com',{mode:0o644});
+ const read=()=>r.native('read_file',{Path});
+ Object.assign(r.scanner,{spans:async()=>[{kind:'EMAIL',start:5,end:19}]});
+ const {serveProjects,requestProject}=await import(new URL('../desktop/project-control.mjs',import.meta.url).href);
+ const channel=await serveProjects(r.home,()=>r.scope);
+ try{
+  const ask=(op:string,fields={})=>requestProject(r.home,{op,...fields});
+  const selection=await ask('select',{folder,confirm:true,restore:true});expect(selection.ok).toBe(true);
+  const doc=await read();expect(doc.decision).toBe('allow');
+  const masked=readFileSync(doc.overwrite.Path,'utf8');expect(masked).toMatch(/^Mail \[\[PRIVATE_EMAIL_[0-9a-f]{32}\]\]$/);
+  const token=masked.slice(5),code=selection.code;
+  const reveal=()=>ask('locate',{token,code});
+  expect((await ask('locate',{token,code:'invalid'})).ok).toBe(false);
+  expect((await ask('locate',{token:token.replace('EMAIL','PASSWORD'),code})).ok).toBe(false);
+  const location=await reveal();expect(location).toMatchObject({ok:true,folder,target:Path,start:5,end:19});
+  expect(JSON.stringify(location)).not.toContain('@');
+  const publicData=JSON.stringify([doc,r.queue.mock.calls,await ask('status')]);
+  for(const s of [token,code,'qa@example.com'])expect(publicData).not.toContain(s);
+  const now=Date.now();const clock=vi.spyOn(Date,'now').mockReturnValue(now+900001);
+  try{expect((await reveal()).ok).toBe(false);}finally{clock.mockRestore();}
+  expect((await reveal()).ok).toBe(true);
+  writeFileSync(Path,'Mail replacement');expect((await reveal()).ok).toBe(false);
+  await ask('off');expect((await reveal()).ok).toBe(false);
+ }finally{channel.close();}
+});
+it('reports managed content denials without blaming the scanner; skips expensive credential passes',async()=>{
+ const r=await runtime();await r.sync('moderate');
+ const dir=join(r.home,'Studies','Course Work','Privacy Project');chmodSync(dir,0o755);
+ const Path=join(dir,'guide.md');r.project!.selectReadFolder(dir);
+ writeFileSync(Path,'internalcourse',{mode:0o644});
+ expect((await r.native('read_file',{Path})).reason).toMatch(/policy|restricted|sensitive content/);
+ writeFileSync(Path,'password=synthetic');
+ expect((await r.native('read_file',{Path})).decision).toBe('deny');
+ expect(r.scanner.scan.mock.calls.flat(2)).not.toContain('password=synthetic');
+});
+it('a desktop-selected folder grants additional read-only snapshots; scope is revocable',async()=>{
+ const r=await runtime();await r.sync('moderate');
+ const folder=join(r.home,'Studies','Course Work','Privacy Project');
+ const nested=join(folder,'frontend','src');mkdirSync(nested,{recursive:true,mode:0o755});
+ chmodSync(folder,0o775);expect(()=>r.project!.selectReadFolder(folder)).toThrow();chmodSync(folder,0o755);
+ const file=join(nested,'app.tsx');writeFileSync(file,'Mail qa@example.com',{mode:0o644});
+ const rootDoc=join(folder,'README.md');writeFileSync(rootDoc,'Ordinary project guide',{mode:0o644});
+ const read=(Path:string)=>r.native('read_file',{Path},folder);
+ expect((await read(rootDoc)).decision).toBe('deny');
+ expect(()=>r.project!.selectReadFolder(r.home)).toThrow();
+ expect(()=>r.project!.selectReadFolder(join(r.home,'alias'))).toThrow();
+ r.project!.selectReadFolder(folder);
+ const doc=await read(rootDoc);expect(doc.decision).toBe('allow');expect(doc.overwrite.Path).not.toBe(rootDoc);
+ expect(readFileSync(doc.overwrite.Path,'utf8')).toBe('Ordinary project guide');
+ const mixed=await read(file);expect(readFileSync(mixed.overwrite.Path,'utf8')).toBe('Mail [PRIVATE]');
+ expect(readFileSync(file,'utf8')).toBe('Mail qa@example.com');
+ expect((await r.native('write_file',{Path:join(folder,'new.txt'),Content:'new'},folder)).decision).toBe('deny');
+ expect((await r.native('edit_file',{Path:rootDoc,Target:'guide',Replacement:'update'},folder)).decision).toBe('deny');
+ expect((await read(join(r.home,'overview.txt'))).decision).toBe('deny');
+ for(const [name,value] of [['.env','fake'],['public.md','password=synthetic'],['big.md','x'.repeat(33000)],['bad.md','x\0y'],['banned.md','no'],['note.md','internalcourse']]){
+  writeFileSync(join(nested,name),value,{mode:0o644});expect((await read(join(nested,name))).decision,name).toBe('deny');
+ }
+ symlinkSync(nested,join(folder,'linked'));symlinkSync(rootDoc,join(nested,'other.md'));
+ for(const name of [join(folder,'linked','app.tsx'),join(nested,'other.md'),nested+'/../../README.md'])expect((await read(name)).decision).toBe('deny');
+ r.publish('strict');expect((await read(rootDoc)).decision).toBe('deny');
+ r.publish('moderate');vi.stubEnv('PFAI_STATE_DIR',r.home);
+ writeFileSync(join(r.home,'agy-rules.json'),JSON.stringify({revision:1,folders:[nested],commands:[]}),{mode:0o600});
+ expect((await read(file)).decision).toBe('deny');
+ expect((await read(rootDoc)).decision).toBe('allow');
+ const original=r.scanner.scan.getMockImplementation()!;
+ r.scanner.scan.mockImplementationOnce(async values=>{
+   r.project!.selectReadFolder(null);return original(values);
+ });
+ expect((await read(rootDoc)).decision).toBe('deny');
+ r.project!.selectReadFolder(folder);
+ const ref=join(nested,'hard.md');linkSync(rootDoc,ref);
+ expect((await read(rootDoc)).decision).toBe('deny');unlinkSync(ref);
+ r.project!.selectReadFolder(null);expect((await read(rootDoc)).decision).toBe('deny');
+ expect(()=>readFileSync(doc.overwrite.Path)).toThrow();
+ expect(JSON.stringify(r.queue.mock.calls)).not.toContain(folder);
+});
+it('reports a failed metadata scan as unavailable, not as personal data', async()=>{
+ const r=await runtime();await r.sync('moderate');
+ r.scanner.scan.mockRejectedValueOnce(new Error('offline'));
+ const deny=await r.shell('ls');expect(deny.decision).toBe('deny');expect(deny.reason).toMatch(/detector/);
+ expect((await r.shell('ls')).overwrite.CommandLine).toContain('Studies');
+});
 it('refreshes managed mode on the next hook and handles directory globs without a shell',async()=>{
  const r=await runtime();await r.sync('strict');
  const cmd='ls -d '+r.home+'/*/';

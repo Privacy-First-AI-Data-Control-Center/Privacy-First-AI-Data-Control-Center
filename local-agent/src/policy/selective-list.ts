@@ -85,7 +85,7 @@ export function knownDiscoveryFields(input:Record<string,unknown>){
 }
 // Only a small grammar. Neither a shell nor a filesystem-capable command receives the input.
 export function homeSnapshot(input:Record<string,unknown>, cwd:string|undefined,
-    exclude:(absolute:string)=>boolean, mode:ProtectionMode):string[]|undefined {
+    exclude:(absolute:string)=>boolean, mode:ProtectionMode,granted:readonly import('./approved-reads.js').ApprovedReads[]=[]):string[]|undefined {
   const line=input.CommandLine;
   const home=homedir();
   if(mode==='strict'||process.platform!=='linux'||!home.startsWith('/')||home==='/'||realpathSync(home)!==home ||
@@ -99,9 +99,12 @@ export function homeSnapshot(input:Record<string,unknown>, cwd:string|undefined,
   if(cwd!==undefined&&cwd!=='')locations.push(cwd);
   const canonical=(v:unknown)=>v==='~'||v==='~/'?home:typeof v==='string'?v.replace(/\/$/,''):'';
   const base=locations.length?canonical(locations[0]):home;
-  const parts=(path:string)=>path===home?[]:path.slice(home.length+1).split('/');
+  const computer=mode==='moderate'&&granted.length>0;
+  const allowed=computer?granted.filter(r=>r.current()).map(r=>r.folder):[home];
+  const anchor=(path:string)=>allowed.find(root=>root===path||path.startsWith(root+'/'));
+  const parts=(path:string)=>path===anchor(path)?[]:path.slice(anchor(path)!.length+1).split('/');
   function validate(path:string){
-    if((path!==home&&!path.startsWith(home+'/'))||parts(path).length>10||!parts(path).every(ordinary)||exclude(path))
+    if(!anchor(path)||parts(path).length>(computer?16:10)||!parts(path).every(ordinary)||exclude(path))
       throw new DiscoveryError('folder');
     return path;
   }
@@ -117,16 +120,21 @@ export function homeSnapshot(input:Record<string,unknown>, cwd:string|undefined,
   }
   const uid=process.getuid!();
   const pinned=(fd:number)=>'/proc/self/fd/'+fd;
-  const root=openSync(home,directoryFlags);
+  const files=new Set<string>();
+  const anchors=new Map<string,number>();
   let inspected=0;
   try {
-    const device=fstatSync(root).dev;
+
     // Pin every component before reading. A missing explicit root is skippable
     // in a multi-root request; a link, policy denial or owner mismatch is not.
     function read(path:string,q:Query,optional=false):string[]|undefined {
       const fds:number[]=[];
       try {
-        let fd=root,current=home;
+        const origin=anchor(path);
+        if(!origin||exclude(origin))throw new DiscoveryError('folder');
+        if(!anchors.has(origin))anchors.set(origin,openSync(origin,directoryFlags));
+        let fd=anchors.get(origin)!,current=origin;
+        const device=fstatSync(fd).dev;
         function check(){
           const stat=fstatSync(fd);
           if(stat.uid!==uid||stat.dev!==device||realpathSync(pinned(fd))!==current||exclude(current))
@@ -144,7 +152,7 @@ export function homeSnapshot(input:Record<string,unknown>, cwd:string|undefined,
           fds.push(fd);check();
         }
         if(q.kind==='pwd')return [path];
-        const onlyDirs=q.kind==='find'||q.glob||(mode==='moderate'&&path===home);
+        const onlyDirs=q.kind==='find'?(!computer||q.entry==='d'):q.glob||(mode==='moderate'&&path===home);
         const names:string[]=[];
         let count=0,bytes=0;
         const dir=opendirSync(pinned(fd));
@@ -155,6 +163,7 @@ export function homeSnapshot(input:Record<string,unknown>, cwd:string|undefined,
             if(!ordinary(name)||(!entry.isDirectory()&&(onlyDirs||!entry.isFile())))continue;
             const stat=lstatSync(join(pinned(fd),name),{throwIfNoEntry:false});
             if(!stat||stat.uid!==uid||stat.dev!==device||(!stat.isDirectory()&&(onlyDirs||!stat.isFile()||stat.nlink!==1))||exclude(join(path,name)))continue;
+            if(q.kind==='find'&&stat.isFile())files.add(join(path,name));
             bytes+=name.length+3;
             if(bytes>16384||names.length>=256)throw new DiscoveryError('limit');
             names.push(name);
@@ -164,31 +173,37 @@ export function homeSnapshot(input:Record<string,unknown>, cwd:string|undefined,
         return names.sort();
       }finally{for(const fd of fds.reverse())closeSync(fd);}
     }
-    const queries=parseDiscovery(line);
+    const queries=parseDiscovery(line,computer);
     const output=new Set<string>();
     for(const q of queries){
-      const roots=[...new Set(q.roots.map(absolute))];
+      // POSIX / means search the authorized user data roots, never the OS root.
+      const roots=[...new Set(q.roots.flatMap(raw=>computer&&raw==='/'&&q.kind==='find'?allowed.filter(p=>!exclude(p)):[absolute(raw)]))];
+      files.clear();
       const found:string[]=[],overflow:string[]=[];
       type Branch={path:string;level:number;origin:string};
       const branches:Branch[][]=[];
       const workTree=/^(study|studies|projects?|work|workspaces?|dev|code|documents|desktop|repos|src|school|university)$/i;
-      const omit=(path:string)=>q.omit.some(p=>matchesName(path,p.value,p.ignoreCase));
+      // A hidden ancestor of HOME is not a hidden entry in this snapshot.
+      // Keep explicit path exclusions absolute and check hidden children as usual.
+      const omit=(path:string)=>q.omit.some(p=>matchesName(
+        p.value==='*/.*'?path.slice(anchor(path)!.length):path,p.value,p.ignoreCase));
       function children({path,level,origin}:Branch,names:string[],queue:Branch[]){
         let siblings=0;
         for(const name of names){
           const child=join(path,name);
-          const display=child.slice(origin.length+1);
+          const display=origin?child.slice(origin.length+1):child;
           if(q.kind!=='find'){
             found.push(q.kind==='pwd'?path:q.glob?child+'/':display);
             continue;
           }
           if(omit(child))continue;
           const wanted=!q.names.length||q.names.some(p=>matchesName(name,p.value,p.ignoreCase));
-          if(wanted&&level+1>=q.min)(siblings++<(path===home?24:8)?found:overflow).push(display);
-          if(level+1>=q.depth||display.length>320||omit(child+'/'))continue;
+          const file=files.has(child);
+          if(wanted&&(q.entry!=='f'||file)&&level+1>=q.min)(siblings++<(path===home?24:8)?found:overflow).push(display);
+          if(file||level+1>=q.depth||display.length>320||omit(child+'/'))continue;
           const next={path:child,level:level+1,origin};
           if(path===home){
-            if(workTree.test(name)||(q.names.length&&wanted))branches.push([next]);
+            if(computer||workTree.test(name)||(q.names.length&&wanted))branches.push([next]);
           }else if(queue.length<128)queue.push(next);
         }
       }
@@ -198,12 +213,12 @@ export function homeSnapshot(input:Record<string,unknown>, cwd:string|undefined,
         if(!names)continue;
         existing=true;
         const queue:Branch[]=[];
-        children({path,level:0,origin:roots.length>1?home:path},names,queue);
+        children({path,level:0,origin:roots.length>1?(roots.every(p=>anchor(p)===home)?home:''):path},names,queue);
         if(queue.length)branches.push(queue);
       }
       if(!existing)throw new DiscoveryError('folder');
       // Round-robin so one large work tree cannot hide every other project.
-      let budget=48;
+      let budget=computer?160:48;
       while(branches.length&&budget--&&found.length<q.limit&&inspected<8192){
         const queue=branches.shift()!;
         const next=queue.shift()!;
@@ -219,7 +234,7 @@ export function homeSnapshot(input:Record<string,unknown>, cwd:string|undefined,
     const result=[...output].slice(0,queries.length>1?100:256).sort();
     if(result.join('   ').length>60000)throw new DiscoveryError('limit');
     return result;
-  }finally{closeSync(root);}
+  }finally{for(const fd of anchors.values())closeSync(fd);}
 }
 
 function matchesName(name:string,pattern:string,ignoreCase:boolean){

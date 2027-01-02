@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { lazy, Suspense, useState, type FormEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import {
   CheckCircle2,
@@ -10,10 +10,9 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { FormField } from '../components/ui/FormField';
-import { loginSchema, resetSchema, useFormValidation } from '../lib/forms';
-import { apiClient, getApiErrorMessage } from '../lib/api';
-import { Modal } from '../components/ui/Modal';
-import { ErrorBanner } from '../components/ui';
+import { loginSchema, useFormValidation } from '../lib/forms';
+import { getApiErrorMessage } from '../lib/api';
+import { ErrorBanner } from '../components/ui/ErrorBanner';
 
 interface LoginLocationState {
   from?: { pathname?: string };
@@ -21,44 +20,7 @@ interface LoginLocationState {
   notice?: string;
 }
 
-function ResetPassword({ close }: { close: (done: boolean) => void }) {
-  const [values, setValues] = useState({ token: '', newPassword: '', confirmPassword: '' });
-  const { errors, validate } = useFormValidation(resetSchema, values);
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy) return;
-    setFailed(false);
-    const data = validate(event.currentTarget);
-    if (!data) return;
-    setBusy(true);
-    try {
-      const reply = await apiClient.auth.resetPassword({ token: data.token, newPassword: data.newPassword });
-      if (reply?.success !== true) throw new Error();
-      close(true);
-    } catch {
-      setFailed(true);
-      setBusy(false);
-    }
-  }
-
-  return <Modal open title="Choose a new password" onClose={() => { if (!busy) close(false); }}>
-    <form noValidate onSubmit={submit} className="space-y-4 text-sm text-slate-700">
-      <p>Use an existing reset token and at least six characters for your password. This page cannot issue tokens.</p>
-      {failed && <p role="alert">Reset not confirmed. Check your connection and make sure the token is valid and unused.</p>}
-      {([['token', 'Reset token'], ['newPassword', 'New password'], ['confirmPassword', 'Confirm new password']] as const).map(([name, label]) => (
-        <FormField key={name} id={`reset-${name}`} name={name} label={label} type="password" required
-          autoComplete={name === 'token' ? 'off' : 'new-password'} disabled={busy} error={errors[name]}
-          value={values[name]} onChange={e => setValues({ ...values, [name]: e.target.value })} />
-      ))}
-      <button disabled={busy} className="w-full rounded-lg bg-indigo-700 py-3 font-semibold text-white disabled:opacity-60">
-        {busy ? 'Resetting…' : 'Reset password'}
-      </button>
-    </form>
-  </Modal>;
-}
+const ResetPassword = lazy(() => import('../components/ResetPassword'));
 
 export function LoginPage({pairing=false}:{pairing?:boolean}={}) {
   const [reset, setReset] = useState<'idle' | 'open' | 'done'>('idle');
@@ -269,7 +231,11 @@ export function LoginPage({pairing=false}:{pairing?:boolean}={}) {
               setShowPassword(false);
               setReset('open');
             }}>Use a reset token</button>
-            {reset === 'open' && <ResetPassword close={done => setReset(done ? 'done' : 'idle')} />}
+            {reset === 'open' && (
+              <Suspense fallback={<p role="status">Loading reset form…</p>}>
+                <ResetPassword close={done => setReset(done ? 'done' : 'idle')} />
+              </Suspense>
+            )}
             {reset === 'done' && <p role="status" className="text-sm text-emerald-800">Password reset. Sign in with your new password.</p>}
 
             <div className="mt-6 border-t border-slate-100 pt-5 text-center text-xs text-slate-500">

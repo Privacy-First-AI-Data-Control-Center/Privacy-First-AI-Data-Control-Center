@@ -1,5 +1,5 @@
 import {afterEach, expect, it, vi} from 'vitest';
-import {cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {act, cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
 import {PoliciesPage} from '../PoliciesPage';
 
@@ -13,6 +13,31 @@ it.each([['failed','Failed'],['stale','Stale'],['pending','Pending'],['applied',
   expect(card).toHaveTextContent('Last report');
   fireEvent(window,new Event('offline'));
   expect(card).toHaveTextContent('Unverified · Moderate');
+});
+it('keeps a delayed refresh from restoring active status and editing after going offline',async()=>{
+  const f=setup();
+  const save=await screen.findByText('Save defaults');
+  fireEvent.change(screen.getByLabelText('Workspace default'),{target:{value:'strict'}});
+  expect(save).toBeEnabled();
+  let resolve!:(value:Response)=>void;
+  const reply={promise:new Promise<Response>(done=>{resolve=done;}),resolve};
+  const before=f.request.mock.calls.length;
+  const snapshot=await f.request('/protection',{});
+  f.request.mockReturnValueOnce(reply.promise);
+  fireEvent.click(screen.getByText('Refresh modes'));
+  expect(f.request.mock.calls.length).toBe(before+2);
+  fireEvent(window,new Event('offline'));
+  await act(async()=>{reply.resolve(snapshot);});
+  expect(screen.getByRole('article')).toHaveTextContent('Unverified · Moderate');
+  expect(save).toBeDisabled();
+  fireEvent.click(screen.getByText('Refresh modes'));
+  await waitFor(()=>expect(save).toBeEnabled());
+});
+it.each(['MEMBER','VIEWER'])('%s requires an explicit applied report for the target version',async role=>{
+  setup(role,false,[],{sync:undefined});
+  expect(await screen.findByRole('article')).toHaveTextContent('Unverified · Moderate');
+  expect(screen.queryByText('Save defaults')).toBeNull();
+  expect(screen.queryByText('Save override')).toBeNull();
 });
 function setup(role='ADMIN',conflict=false,overrides:object[]=[],delivery:object={}){
   ctx.activeWorkspaceId=7;
@@ -30,7 +55,7 @@ function setup(role='ADMIN',conflict=false,overrides:object[]=[],delivery:object
     return Response.json({settings:{revision,defaultMode:revision===1?'moderate':'strict',floor:'normal',overrides},
       version:'v1-1234567890abcdef',
       history:[{actorType:'USER',occurredAt:'2026-09-18T00:00:00Z',metadata:{revision,defaultMode:'moderate',floor:'normal'}}],
-      devices:[{deviceId:'42',active:revision===1,reportedVersion:revision===1?'v1-1234567890abcdef':null,...delivery,
+      devices:[{deviceId:'42',active:revision===1,sync:revision===1?'applied':'pending',updatedAt:new Date().toISOString(),reportedVersion:revision===1?'v1-1234567890abcdef':null,...delivery,
         desired:{mode:'moderate',minimum:'normal',tools:{antigravity:'strict'},floors:{antigravity:'moderate'},transitions:[]}}]});
   });
   vi.stubGlobal('fetch',request);

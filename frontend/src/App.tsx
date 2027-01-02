@@ -7,9 +7,12 @@ import {
   useLocation,
   useNavigate,
 } from 'react-router-dom';
-import { ProtectedRoute } from './components/ProtectedRoute';
 import { AuthProvider } from './context/AuthContext';
 import { WorkspaceProvider } from './context/WorkspaceContext';
+
+const ProtectedRoute = lazy(() =>
+  import('./components/ProtectedRoute').then((m) => ({ default: m.ProtectedRoute })),
+);
 
 const ReviewPage = lazy(() =>
   import('./pages/ReviewPage').then((m) => ({ default: m.ReviewPage })),

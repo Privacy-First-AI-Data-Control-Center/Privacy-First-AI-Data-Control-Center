@@ -1,6 +1,8 @@
 import {DiscoveryError} from './discovery-query.js';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import {writeFileSync,unlinkSync} from 'node:fs';
+import {ComputerReads} from './computer-reads.js';
+import {ApprovedReads} from './approved-reads.js';
 import {homedir} from 'node:os';
 import {randomUUID} from 'node:crypto';
 import {inspectable,prepare,type TokenSink} from './private-view.js';
@@ -19,16 +21,19 @@ const flags=constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK;
 const fields=['file_path','path','Path','TargetFile','target_file','AbsolutePath','filePath','target','filename'];
 
 const pii=new Set(['PERSON','EMAIL','EMAIL_ADDRESS','PHONE','PHONE_NUMBER','LOCATION','NETWORK_ID','GOV_ID','FINANCIAL_ID']);
-function credential(text:string,labels:string[],audit:Report){
+function blockedByRules(text:string,labels:string[]){
   return /(?:password|passwd|pwd|api[_-]?key|token|secret|authorization)\s*[:=]|-----BEGIN .*PRIVATE KEY/i.test(text) ||
-    labels.some(c=>!pii.has(c)) || audit.modelStatus!=='onnx' || audit.modelCategories.some(c=>!pii.has(c)) ||
+    labels.some(c=>!pii.has(c));
+}
+function credential(text:string,labels:string[],audit:Report){
+  return blockedByRules(text,labels) || audit.modelStatus!=='onnx' || audit.modelCategories.some(c=>!pii.has(c)) ||
     ((audit.modelCount>0||audit.auditMaskCount>0)&&!audit.modelCategories.length);
 }
 
 export async function discover(payload:ClaudeCodeHookPayload,scanner:ActivityScanner|undefined,mode:ProtectionMode,
-  exclude:(path:string)=>boolean):Promise<Check>{
+  exclude:(path:string)=>boolean,granted:ApprovedReads[]=[]):Promise<Check>{
   try {
-    const names=homeSnapshot(payload.tool_input??{},payload.cwd,exclude,mode);
+    const names=homeSnapshot(payload.tool_input??{},payload.cwd,exclude,mode,granted);
     if(!names)return deny('STRICT_SCOPE_DENIED');
     if(!scanner?.ready)throw new DiscoveryError('scanner');
     const CommandLine=await filteredCommand(names,scanner).catch(()=>{throw new DiscoveryError('scanner');});
@@ -40,6 +45,30 @@ export async function discover(payload:ClaudeCodeHookPayload,scanner:ActivitySca
 // Only direct child text files, and new writes. This does not sandbox the client.
 export class ProtectedProject {
   private fd:number;
+  private reads?:ApprovedReads;
+  private computer:ComputerReads;
+  get computerEnabled(){return this.computer.active;}
+  allowComputer(restore=false){
+    if(!this.selective||!this.current())throw Error('Inactive project');
+    const code=this.computer.enable(restore);
+    this.reads?.close();this.reads=undefined;
+    for(const expire of [...this.views])expire();
+    return code;
+  }
+  get readFolder(){return this.reads?.current()?this.reads.folder:null;}
+  locateRead(code:string,token:string){
+    if(!this.active())throw Error('Inactive project');
+    return this.reads?this.reads.locate(code,token):this.computer.locate(code,token);
+  }
+  selectReadFolder(folder:string|null,restore=false){
+    // Revocation must not depend on the original folder still being usable.
+    if(folder!==null&&(!this.selective||!this.current()))throw Error('Inactive project');
+    const next=folder===null?undefined:new ApprovedReads(folder);
+    try{this.computer.disable();}catch(e){next?.close();throw e;}
+    this.reads?.close();this.reads=next;
+    for(const expire of [...this.views])expire();
+    return restore?next?.enableRestore():undefined;
+  }
   private views=new Set<()=>void>();
   private view(text:string){
     if(this.views.size>=64||!this.current())throw Error('Preview limit');
@@ -58,19 +87,20 @@ export class ProtectedProject {
     setTimeout(expire,60000).unref();
     return join(this.root,name);
   }
-  constructor(private root:string,private selective=false,private vault?:TokenSink){
+  constructor(private root:string,private selective=false,private vault?:TokenSink,owner?:{dir:string;scope:string}){
+    this.computer=new ComputerReads(selective?owner:undefined);
     if(process.platform!=='linux'||!isAbsolute(root)||root==='/'||realpathSync(root)!==root)throw Error('Invalid project');
     this.fd=openSync(root,flags|constants.O_DIRECTORY);
     const stat=fstatSync(this.fd);
     if(stat.uid!==process.getuid?.()||(stat.mode&0o077)!==0){this.close();throw Error('Use an owned, private project');}
   }
-  close(){for(const expire of this.views)expire();if(this.fd>=0)closeSync(this.fd);this.fd=-1;}
+  close(){this.computer.close();this.reads?.close();this.reads=undefined;for(const expire of this.views)expire();if(this.fd>=0)closeSync(this.fd);this.fd=-1;}
   active(){try{return this.current()}catch{return false}}
   private current(){
     return this.fd>=0 && (fstatSync(this.fd).mode&0o077)===0 && realpathSync(this.root)===this.root && realpathSync(`/proc/self/fd/${this.fd}`)===this.root;
   }
   async check(payload:ClaudeCodeHookPayload,scanner:ActivityScanner|undefined,labels:string[], incomplete:boolean,
-      rules:(text:string)=>boolean,mode?:ProtectionMode,categories:(text:string)=>string[]=()=>[],exclude=rules,restricted:(text:string)=>boolean=()=>false):Promise<Check>{
+      rules:(text:string)=>boolean,mode?:ProtectionMode,categories:(text:string)=>string[]=()=>[],exclude=rules,restricted:(text:string)=>boolean=()=>false,policyCurrent:()=>boolean=()=>false,computerReady:()=>boolean=()=>false):Promise<Check>{
     const tool=payload.tool_name?.toLowerCase();
     const input=payload.tool_input??{};
     const target=input.file_path;
@@ -79,8 +109,9 @@ export class ProtectedProject {
       try{
         if(!this.current())return deny('STRICT_SCOPE_DENIED');
         if(mode==='normal'||mode==='moderate'){
-          const check=await discover(payload,scanner,mode,exclude);
-          return {...check,valid:()=>this.current()};
+          const granted=mode==='moderate'&&computerReady()?this.computer.available:[];
+          const check=await discover(payload,scanner,mode,exclude,granted);
+          return {...check,valid:()=>this.current()&&granted.every(root=>computerReady()&&this.computer.available.includes(root))};
         }
         if(exclude(this.root))return deny('STRICT_SCOPE_DENIED');
         const command=safeCommand(input,this.root,this.fd,payload.cwd,!mode&&!!this.vault,exclude);
@@ -101,6 +132,8 @@ export class ProtectedProject {
     if(!edit&&tool!=='read'&&tool!=='write')return deny('STRICT_SCOPE_DENIED');
     if(typeof target!=='string'||fields.some(k=>Object.hasOwn(input,k)&&input[k]!==target))return deny('STRICT_SCOPE_DENIED');
     const name=basename(target);
+    // Scanned reads also write a temporary replacement in the private root.
+    if(this.selective&&tool==='read'&&exclude(this.root))return deny('STRICT_SCOPE_DENIED');
     const schema=this.selective && tool==='read' && !incomplete && input.Path===target && mode!=='strict' &&
       process.env.PFAI_WORK_DISCOVERY==='1' && /^(search_code|search_repositories)\.json$/.test(name) &&
       target===join(homedir(),'.gemini/antigravity-cli/mcp/github',name);
@@ -125,6 +158,48 @@ export class ProtectedProject {
       }catch{return deny('READ_SCAN_INCOMPLETE')}
     }
     if((mode&&sensitiveName(name))||name.startsWith('.')||/id_rsa|id_ed25519|\.(pem|key)$/i.test(name))return deny('SENSITIVE_FILE_DENIED');
+    const access=()=>this.reads??(mode==='moderate'&&computerReady()?this.computer.access(target):undefined);
+    if(!incomplete&&this.selective&&tool==='read'&&input.Path===target&&target!==join(this.root,name)&&
+       (mode==='normal'||mode==='moderate')){
+      const approval=access();
+      if(!approval)return deny('STRICT_SCOPE_DENIED');
+      try{
+        if(!this.current())return deny('STRICT_SCOPE_DENIED');
+        const {text,key,valid}=approval.snapshot(target,exclude);
+        const active=()=>this.current()&&access()===approval&&valid();
+        const findings=[...labels,...categories(text)];
+        if(restricted(text)||blockedByRules(text,findings))return deny('SENSITIVE_CONTENT_DENIED');
+        if(!text.trim())return deny('READ_SCAN_INCOMPLETE');
+        const audit=await inspectActivity(scanner,[text]);
+        if(audit.modelStatus!=='onnx'||!active())return deny('READ_SCAN_INCOMPLETE');
+        if(credential(text,findings,audit))return deny('SENSITIVE_CONTENT_DENIED');
+        let preview=text,release:(()=>string)|undefined;
+        if(audit.modelCount||audit.auditMaskCount||audit.modelCategories.length||rules(text)){
+          if(!scanner?.mask)return deny('READ_SCAN_INCOMPLETE');
+          preview=await scanner.mask(text);
+          if(!preview.includes('[PRIVATE]')||preview===text||preview.includes('\0')||Buffer.byteLength(preview)>max||
+             restricted(preview)||rules(preview))return deny('SENSITIVE_CONTENT_DENIED');
+          if(approval.reversible&&scanner.spans){
+            // Optional owner-side recovery may never weaken the normal mask.
+            let index=0;
+            const plan:Awaited<ReturnType<typeof prepare>>|undefined=await prepare(text,scanner,{put(kind):string{
+              if(!plan)throw Error();
+              const {start,end}=plan.spans[index++]!;
+              return approval.remember(kind,target,key,start,end,policyCurrent);
+            }}).catch(()=>undefined);
+            if(plan&&plan.preview===preview)release=plan.commit;
+          }
+          const proof=await inspectActivity(scanner,[preview]);
+          if(proof.modelStatus!=='onnx'||proof.modelCount||proof.modelCategories.length||proof.auditMaskCount)
+            return deny('READ_SCAN_INCOMPLETE');
+        }
+        if(!active())return deny('READ_SCAN_INCOMPLETE');
+        return {audit:{...audit,inspectionScope:'file_content'},valid:active,commit:()=>{
+          if(!active())throw Error('Scope changed');
+          return {Path:this.view(release?release():preview)};
+        }};
+      }catch{return deny('STRICT_SCOPE_DENIED');}
+    }
     if(incomplete||target!==join(this.root,name)||!/^[a-z0-9][a-z0-9_. -]{0,180}\.(txt|md|py|ts|js|json|csv)$/i.test(name))return deny('STRICT_SCOPE_DENIED');
     const failure=tool==='read'?'READ_SCAN_INCOMPLETE':'WRITE_SCAN_INCOMPLETE';
     try{

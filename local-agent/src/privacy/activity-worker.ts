@@ -29,6 +29,8 @@ export class ActivityWorker implements ActivityScanner {
  private startup?:Promise<void>;
  private stopped=false;
  private retryAfter=0;
+ private recovery?:NodeJS.Timeout;
+ private failures=0;
  private initialized=false;
  private tail:Promise<void>=Promise.resolve();
  private depth=0;
@@ -36,7 +38,13 @@ export class ActivityWorker implements ActivityScanner {
  constructor(private python:string,private script:string,private model:string){}
  private stop(){
   const old=this.child;this.child=undefined;this.initialized=false;
-  this.retryAfter=Date.now()+5000;
+  clearTimeout(this.recovery);
+  if(!this.stopped){
+   // Recover independently of requests. Never replay the failed payload.
+   const delay=Math.min(60000,1000*2**Math.min(6,this.failures++));
+   this.retryAfter=Date.now()+delay;
+   this.recovery=setTimeout(()=>{this.retryAfter=0;void this.warm();},delay).unref();
+  }
   old?.kill('SIGKILL');this.pending?.(failure);
  }
  close(){this.stopped=true;this.stop()}
@@ -50,6 +58,7 @@ export class ActivityWorker implements ActivityScanner {
  warm():Promise<void>{
   if(this.startup)return this.startup;
   if(this.ready||this.stopped||Date.now()<this.retryAfter)return Promise.resolve();
+  clearTimeout(this.recovery);
   this.startup=this.launch().catch(()=>this.stop()).finally(()=>{this.startup=undefined});return this.startup;
  }
  private async launch(){
@@ -91,16 +100,23 @@ export class ActivityWorker implements ActivityScanner {
  private async request(values:string[]|{mask:string}|{spans:string}){
   if(this.depth>=8||this.stopped)return failure;
   if(!this.ready){void this.warm();return failure}
-  const deadline=Date.now()+2900;
+  // CPU inference cost grows with token windows. Keep a bounded queue wait
+  // separate from the execution budget; a queued timeout must not kill a worker.
+  const deadline=Date.now()+12000;
+  const size=Array.isArray(values)?values.reduce((n,v)=>n+Buffer.byteLength(v),0):Buffer.byteLength('mask' in values?values.mask:values.spans);
+  const budget=size>=4096?12000:2900;
   this.depth++;
   const result=this.tail.then(async()=>{
    const left=deadline-Date.now();if(!this.ready||!this.child||left<1)return failure;
    // A compact span needs <64 ASCII bytes, including five-digit offsets.
    const limit=Array.isArray(values)?2048:
     'spans' in values?64*10000+3:6*65536+90000+3;
-   const response=this.receive(left,limit);
+   const response=this.receive(budget,limit);
    this.child.stdin.write(JSON.stringify(values)+'\n');
    const reply=await response;
+   // A well-formed negative response is not a transport fault. Deny only
+   // this request. Corrupt replies, timeouts and exits still restart the child.
+   if(z.strictObject({modelStatus:z.literal('failed')}).safeParse(reply).success)return failure;
    if('spans' in values){
     const spans=validSpans(reply,values.spans);
     if(spans)return spans;
@@ -112,6 +128,7 @@ export class ActivityWorker implements ActivityScanner {
    }
    const checked=scanReport.safeParse(reply);
    if(!checked.success){this.stop();return failure}
+   this.failures=0;
    return checked.data;
   }).catch(()=>{this.stop();return failure}).finally(()=>{this.depth--});
   this.tail=result.then(()=>{});return result;

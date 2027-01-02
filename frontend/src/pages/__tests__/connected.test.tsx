@@ -74,6 +74,75 @@ it('scrubs the QR, resumes after sign-in and requires explicit confirmation', as
   );
   expect(await screen.findByText(/Pairing approved/)).toBeVisible();
 });
+it.each([
+  ['File Patterns','filePatterns',{filePattern:'a',blockedFiles:['b'],paths:['c']}],
+  ['Command Patterns','commandPatterns',{commandPattern:'a',blockedCommands:['b','c']}],
+  ['General Patterns','patterns',{pattern:'a',regex:'b',keywords:['c']}],
+] as const)('edits %s without hidden aliases or splitting commas', async (label,key,aliases) => {
+  const condition = { ...aliases, [key]:['/demo{1,3}/'], eventTypes:['file.read'] };
+  const version = {id:3,versionNumber:1,policy_rules:[{id:8,ruleType:'SENSITIVE_DATA',effect:'BLOCK',enabled:true,position:0,condition}]};
+  const policy = {id:2,name:'Legacy',priority:10,status:'DISABLED',currentVersion:version};
+  const fetcher = setup('/policies', {
+    '/workspaces/5/policy':[policy], '/workspaces/5/policy/2':policy,
+    '/workspaces/5/policy/2/versions':[version], '/workspaces/5/devices':[],
+  });
+  await login();
+  fireEvent.click(await screen.findByText('Inspect'));
+  fireEvent.click(await screen.findByText('Edit policy'));
+  const field = await screen.findByLabelText(label);
+  expect(field).toHaveValue('/demo{1,3}/\na\nb\nc');
+  fireEvent.change(screen.getByLabelText('Initial Status'),{target:{value:'ACTIVE'}});
+  const other = screen.getByLabelText(key === 'patterns' ? 'File Patterns' : 'General Patterns');
+  fireEvent.change(other,{target:{value:Array(97).fill('demo').join('\n')}});
+  expect(screen.getByRole('alert')).toHaveTextContent(/100 patterns/);
+  expect(screen.getByText('Save version')).toBeDisabled();
+  fireEvent.change(other,{target:{value:'a'.repeat(257)}});
+  expect(screen.getByRole('alert')).toHaveTextContent(/256 characters/);
+  expect(screen.getByText('Save version')).toBeDisabled();
+  fireEvent.change(other,{target:{value:''}});
+  fireEvent.change(field,{target:{value:'/demo{1,3}/\nreplacement'}});
+  fireEvent.click(screen.getByText('Save version'));
+  await waitFor(()=>expect(fetcher.mock.calls.some(([,o])=>o.method==='PATCH')).toBe(true));
+  const [,opts] = fetcher.mock.calls.find(([,o])=>o.method==='PATCH')!;
+  expect(JSON.parse(String(opts.body)).rules[0].condition).toEqual({[key]:['/demo{1,3}/','replacement'],eventTypes:['file.read']});
+});
+it('replaces legacy block conditions without leaving hidden matches', async () => {
+  const condition = { sensitiveType:'API_KEY', categories:['EMAIL'], eventType:'file.read', toolName:'Read', pathClasses:['env_file'], commandRiskLevel:'high' };
+  const version = { id:3, versionNumber:1, policy_rules:[{id:8, ruleType:'SENSITIVE_DATA', effect:'BLOCK', enabled:true, position:0, condition}] };
+  const policy = { id:2, name:'Legacy', priority:10, status:'DISABLED', currentVersion:version };
+  const fetcher = setup('/policies', {
+    '/workspaces/5/policy':[policy], '/workspaces/5/policy/2':policy,
+    '/workspaces/5/policy/2/versions':[version], '/workspaces/5/devices':[],
+  });
+  await login();
+  fireEvent.click(await screen.findByText('Inspect'));
+  fireEvent.click(await screen.findByText('Edit policy'));
+  const sensitive = await screen.findByLabelText('Sensitive Types / Categories');
+  const events = screen.getByLabelText('Event Types');
+  const tools = screen.getByPlaceholderText('Read, Edit, Bash');
+  expect(sensitive).toHaveValue('API_KEY, EMAIL');
+  expect(events).toHaveValue('file.read');
+  expect(tools).toHaveValue('Read');
+  expect(screen.getByLabelText('ENV_FILE')).toBeChecked();
+  expect(screen.getByLabelText('high')).toBeChecked();
+  fireEvent.click(screen.getByLabelText('high'));
+  fireEvent.click(screen.getByLabelText('elevated'));
+  expect(screen.getByText(/connected agent rejects/i)).toBeVisible();
+  fireEvent.click(screen.getByLabelText('ENV_FILE'));
+  fireEvent.click(screen.getByLabelText('CONFIG_FILE'));
+  fireEvent.change(sensitive,{target:{value:'ENV_FILE'}});
+  fireEvent.change(events,{target:{value:''}});
+  fireEvent.change(tools,{target:{value:'Edit'}});
+  fireEvent.change(screen.getByLabelText('Initial Status'),{target:{value:'ACTIVE'}});
+  fireEvent.click(screen.getByText('Save version'));
+  expect(screen.getByText(/Rule #1 cannot be published/)).toBeVisible();
+  expect(fetcher.mock.calls.some(([,o])=>o.method==='PATCH')).toBe(false);
+  fireEvent.change(screen.getByLabelText('Initial Status'),{target:{value:'DISABLED'}});
+  fireEvent.click(screen.getByText('Save version'));
+  await waitFor(()=>expect(fetcher.mock.calls.some(([,o])=>o.method==='PATCH')).toBe(true));
+  const [, opts] = fetcher.mock.calls.find(([,o])=>o.method==='PATCH')!;
+  expect(JSON.parse(String(opts.body)).rules[0].condition).toEqual({sensitiveTypes:['ENV_FILE'], toolNames:['Edit'], pathClasses:['CONFIG_FILE'], commandRiskLevels:['elevated']});
+});
 it.each([false,true])('edits a scoped block preserving other fields (device only: %s)', async (deviceOnly) => {
   const rule = {
     id: 8,

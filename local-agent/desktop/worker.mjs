@@ -16,6 +16,13 @@ globalThis.fetch = (url, options) => http(url, { ...options, redirect: 'error' }
 const tools = await import('../connected/tools.mjs');
 const store = platform.openStore(dir);
 let app;
+let projectControl;
+if(process.platform==='linux' && process.env.PFAI_AGY_PROJECT && process.env.PFAI_AGY_SELECTIVE==='1'){
+  try{
+    const {serveProjects}=await import('./project-control.mjs');
+    projectControl=await serveProjects(dir,()=>app?.server?.localReadScope);
+  }catch{/* Owner CLI unavailable. Do not stop enforcement or authorize reads. */}
+}
 async function handle({ action, data }) {
   if (!app && action === 'disconnect') {
     await tools.disconnect();
@@ -61,9 +68,23 @@ process.on('message', (request) => {
         try {
           if (process.platform !== 'linux' || !app?.server) throw Error();
           const {rulePanel} = await import('../dist/policy/local-controls.js');
-          const {op,rules} = request.data;
-          if (op === 'list') return {rules:rulePanel(dir)};
-          if (op === 'save' && rules) return {rules:rulePanel(dir,rules)};
+          const {op,rules,folder} = request.data;
+          const scope=app.server.localReadScope;
+          const panel=() => ({
+            project:scope?.computer?(scope.ready&&scope.moderate?'Computer reads · Moderate':'Computer reads · paused'):scope?.folder??null,
+            computer:!!scope?.computer, canComputer:!!scope?.ready && !!scope.moderate,
+            canSelect:!!scope?.ready,
+          });
+          if(op==='computer' && request.data.confirm===true && scope?.ready && scope.moderate){
+            scope.allowComputer(false);
+            return {rules:panel()};
+          }
+          if (op === 'project' && scope && (folder===null || (typeof folder==='string' && app.view.protection))) {
+            scope.select(folder);
+            return {rules:panel()};
+          }
+          if (op === 'list') return {rules:{...rulePanel(dir),...panel()}};
+          if (op === 'save' && rules) return {rules:{...rulePanel(dir,rules),...panel()}};
         } catch { /* Never expose local paths or parser errors in status or logs. */ }
         return {rules:{failed:true}};
       }
@@ -84,6 +105,7 @@ process.on('message', (request) => {
     });
 });
 process.once('disconnect', async () => {
+  projectControl?.close();
   setTimeout(() => process.exit(1), 5000).unref();
   await queue;
   await app?.stop();

@@ -29,4 +29,15 @@ test('the in-window block checklist keeps edits on refresh, supports the picker 
  assert.equal(data.op,'save');assert.deepEqual(data.rules.folders,['/qa/Other']);
  assert.equal(data.rules.revision,2);assert.deepEqual(data.rules.commands.sort(),['find','ls']);
  assert.match(el('rule-feedback').textContent,/Saved/);
+ window.localRules.invoke=async ({op})=>({...state,project:op==='project'?'/qa/Research':null});
+ el('rule-project').click();await new Promise(r=>setImmediate(r));
+ assert.equal(el('rule-current').textContent,'/qa/Research');
+ el('rule-clearProject').click();await new Promise(r=>setImmediate(r));
+ assert.match(el('rule-current').textContent,/No additional/);
+ assert.ok(el('rule-computer')?.disabled);
+ window.localRules.invoke=async ({op})=>({...state,canComputer:true,computer:op==='computer',project:op==='computer'?'Computer reads':null});
+ el('rule-refresh').click();await new Promise(r=>setImmediate(r));
+ el('rule-computer').click();await new Promise(r=>setImmediate(r));
+ assert.equal(el('rule-current').textContent,'Computer reads');assert.ok(el('rule-computer').disabled);
+ assert.equal(el('rule-clearProject').disabled,false);
 });

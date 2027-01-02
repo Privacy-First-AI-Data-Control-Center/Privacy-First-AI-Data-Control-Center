@@ -25,6 +25,14 @@
         <p>Normal and Moderate return filtered folder searches. Strict limits discovery to the protected project. Restart AGY only after turning its hook on or off.</p>
         <details id="local-rules" hidden>
           <summary>Folder &amp; command blocks <small>This computer only</small></summary>
+          <fieldset id="read-project">
+            <legend>Scanned reads · project or computer</legend>
+            <p id="rule-current" style="overflow-wrap:anywhere">No additional project selected</p>
+            <button type="button" id="rule-computer" disabled>Allow computer reads…</button>
+            <button type="button" id="rule-project" disabled>Choose project…</button>
+            <button type="button" id="rule-clearProject" disabled>Remove access</button>
+            <p>Moderate: allow scanned reads across Home and eligible drives until removed. Or choose one project for this session in Normal or Moderate. Text up to 32 KiB per file. No extra writes. Strict stays project-only.</p>
+          </fieldset>
           <p>Check what Antigravity must not access. Unchecking removes your local block, not workspace protections.</p>
           <fieldset id="rule-options" disabled>
             <legend>Block folders and everything inside</legend>

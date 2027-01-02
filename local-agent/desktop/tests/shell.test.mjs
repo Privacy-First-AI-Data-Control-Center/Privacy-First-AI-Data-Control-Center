@@ -202,6 +202,15 @@ test('rule changes require a visible local frame and native confirmation before 
  const result=await invoke(event,save);assert.equal(result.revision,1);assert.deepEqual(calls,['rules']);
  electron.dialog.showOpenDialog=async(_,opts)=>{assert.ok(opts.properties.includes('openDirectory'));return {filePaths:['/qa/Example']};};
  assert.equal((await invoke(event,{op:'choose'})).folders[0],'/qa/Example');
+ let sent;child.send=({data})=>{sent=data;setImmediate(()=>child.emit('message',{rules:{project:'/qa/Example'}}));};
+ response=0;await invoke(event,{op:'project',folder:'/forged'});assert.equal(sent,undefined);
+ response=1;await invoke(event,{op:'project',folder:'/forged'});assert.equal(sent.folder,'/qa/Example');
+ await invoke(event,{op:'clearProject',folder:'/forged'});assert.equal(sent.folder,null);
+ sent=undefined;response=0;await invoke(event,{op:'computer'});assert.equal(sent,undefined);
+ response=1;await invoke({...event,senderFrame:{}},{op:'computer'});assert.equal(sent,undefined);
+ await invoke(event,{op:'computer',folder:'/forged',restore:true});
+ assert.deepEqual(JSON.parse(JSON.stringify(sent??null)),{op:'computer',confirm:true});
+
 });
 
 test('tray shows pending policy and sends a floor constrained device selection to worker',async()=>{

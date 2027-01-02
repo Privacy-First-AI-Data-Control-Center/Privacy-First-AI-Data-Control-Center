@@ -83,6 +83,17 @@ async function rulesAction(op){
     const result=await window.localRules.invoke(request);
     if(!result||result.failed)throw Error();
     if(result.cancelled){text('rule-feedback','Cancelled. Saved blocks are unchanged.');return;}
+    if(op!=='choose'){
+      text('rule-current',result.project||'No additional project selected');
+      el('rule-computer').disabled=!result.canComputer||!!result.computer;
+      el('rule-project').disabled=result.canSelect===false;
+      el('rule-clearProject').disabled=!result.project;
+    }
+    if(op==='computer'||op==='project'||op==='clearProject'){
+      text('rule-feedback',(result.computer?'Computer reads enabled for Moderate mode.':result.project?'Read folder selected.':'Additional read access removed.')+
+        (editingRules?' Your block edits are not saved yet.':''));
+      return;
+    }
     if(op==='choose'){
       folderRows(ruleInputs('rule-folders').map(x=>x.value),[...selectedValues('rule-folders'),...result.folders]);
       dirtyRules();return;
@@ -95,6 +106,8 @@ async function rulesAction(op){
     text('rule-feedback',`Saved: ${result.folders.length} folders · ${result.commands.length} actions. `+
       (ruleHookOn?'Applies on the next hook request.':'Turn on the AGY hook to enforce.'));
   }catch{
+    if(op==='computer'){text('rule-feedback','Check Moderate mode and detector readiness, then reload saved rules.');return;}
+    if(op==='project'||op==='clearProject'){text('rule-feedback','Could not change the read folder. Select an owned project under Home, not a link, hidden or shared folder.');return;}
     rulesRevision=null;text('rule-feedback','Could not verify the rules. Reload and check your selection. Choose real folders, not links.');
   }finally{
     el('rule-options').disabled=rulesRevision===null;el('rule-refresh').disabled=false;rulesBusy=false;
@@ -102,7 +115,7 @@ async function rulesAction(op){
 }
 rulesPanel.ontoggle=()=>{if(rulesPanel.open&&!editingRules)void rulesAction('list');};
 el('rule-options').onchange=dirtyRules;
-for(const op of ['choose','save','refresh'])el('rule-'+op).onclick=()=>rulesAction(op==='refresh'?'list':op);
+for(const op of ['choose','save','refresh','computer','project','clearProject'])el('rule-'+op).onclick=()=>rulesAction(op==='refresh'?'list':op);
 let modeView, previousScope;
 function showMode(v) {
   modeView = v;
