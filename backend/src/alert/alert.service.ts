@@ -1,18 +1,20 @@
 import { Logger, BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { Between, FindOperator, LessThanOrEqual, MoreThanOrEqual, Repository } from 'typeorm';
+import { RiskFinding } from '../risk-finding/entities/risk-finding.entity.js';
+import { QueryAlertDto } from './dto/query-alert.dto.js';
 import { Alerts } from './entities/alerts.entity.js';
 import { AlertHistories } from './entities/alert-histories.entity.js';
 import { Workspaces } from '../workspace/entity/workspaces.js';
 import { WorkspaceMembers } from '../workspace-member/entity/workspace-members.js';
 import { Role } from '../user/enum/role.js';
 import { AlertStatus } from './enum/alert-status.js';
+import { AlertSeverity } from './enum/alert-severity.js';
 import { AlertHistoryKind } from './enum/alert-history-kind.js';
 import { CreateAlertDto } from './dto/create-alert.dto.js';
 import { UpdateAlertDto } from './dto/update-alert.dto.js';
 import { AssignAlertDto } from './dto/assign-alert.dto.js';
 import { AlertNotificationService } from './alert-notification.service.js';
-import { AlertSeverity } from './enum/alert-severity.js';
 import { AuditLogsService } from '../audit-logs/audit-logs.service.js';
 import { ActorType } from '../audit-logs/enum/actor-type.js';
 
@@ -23,6 +25,7 @@ export class AlertService {
         @InjectRepository(AlertHistories) private historyRepo: Repository<AlertHistories>,
         @InjectRepository(Workspaces) private workspaceRepo: Repository<Workspaces>,
         @InjectRepository(WorkspaceMembers) private memberRepo: Repository<WorkspaceMembers>,
+        @InjectRepository(RiskFinding) private riskFindingRepo: Repository<RiskFinding>,
         private notificationService: AlertNotificationService,
         private readonly auditService:AuditLogsService
     ){}
@@ -34,14 +37,29 @@ export class AlertService {
 
    }
 
+    // Alerts created through the API may reference a risk finding; it must belong to the same workspace,
+    // otherwise a user could link (and later read through) another tenant's finding.
+    async createManualAlert(workspaceId: number, createAlertDto: CreateAlertDto, actorUserId: number): Promise<Alerts>{
+        if(createAlertDto.riskFindingId != null){
+            const finding = await this.riskFindingRepo.findOne({
+                where: { id: createAlertDto.riskFindingId, event: { workspace: { id: workspaceId } } },
+                select: { id: true }
+            });
+            if(!finding){
+                throw new BadRequestException(`Risk finding ${createAlertDto.riskFindingId} does not belong to this workspace`);
+            }
+        }
+        return await this.createAlert(workspaceId, createAlertDto, actorUserId);
+    }
+
     async createAlert(workspaceId: number, createAlertDto: CreateAlertDto, actorUserId: number | null = null): Promise<Alerts>{
-       
-          const alert= await this.alertRepo.create({...createAlertDto,riskFindingId:createAlertDto.riskFindingId ??null,
+
+          const alert= this.alertRepo.create({...createAlertDto,riskFindingId:createAlertDto.riskFindingId ??null,
             workspaceId:workspaceId,status: AlertStatus.OPEN
           });
 
           const saved= await this.alertRepo.save(alert);
-          await this.addHistory(alert.id,AlertHistoryKind.CREATED,actorUserId)
+          await this.addHistory(saved.id,AlertHistoryKind.CREATED,actorUserId)
 
           void this.notificationService.notifyCreated(saved).catch(() => Logger.warn('Alert delivery unavailable'));
           await this.auditService.log({
@@ -53,15 +71,29 @@ export class AlertService {
           return saved;
     }
 
-   async getAllAlerts(workspaceId: string, status?: string, severity?: string): Promise<Alerts[]>{
-    return await this.alertRepo.find({
+   async getAllAlerts(workspaceId: number, query: QueryAlertDto){
+    if(query.from && query.to && query.from > query.to){
+        throw new BadRequestException('"from" must be before "to"');
+    }
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+
+    let createdAt: FindOperator<Date> | undefined;
+    if(query.from && query.to) createdAt = Between(query.from, query.to);
+    else if(query.from) createdAt = MoreThanOrEqual(query.from);
+    else if(query.to) createdAt = LessThanOrEqual(query.to);
+
+    const [items, total] = await this.alertRepo.findAndCount({
         where:{
-            workspace:{
-                id: parseInt(workspaceId)
-            },
-            ...(status ? { status: status as AlertStatus } : {}),
-            ...(severity ? { severity: severity as AlertSeverity } : {})
+            workspaceId: workspaceId,
+            ...(query.status ? { status: query.status } : {}),
+            ...(query.severity ? { severity: query.severity } : {}),
+            ...(query.alertType ? { alertType: query.alertType } : {}),
+            ...(query.assignedUserId ? { assignedUserId: query.assignedUserId } : {}),
+            ...(createdAt ? { createdAt } : {})
         },
+        skip: (page - 1) * limit,
+        take: limit,
         relations:{
             assignedUser: true
         },
@@ -84,6 +116,11 @@ export class AlertService {
             createdAt: 'DESC'
         }
     });
+
+    return {
+        items,
+        meta: { total, page, limit, totalPages: Math.ceil(total / limit) }
+    };
 }
     async getAlertById(workspaceId: number, alertId: number): Promise<Alerts>{
        
@@ -102,9 +139,16 @@ export class AlertService {
 
    async updateAlert(workspaceId: number, alertId: number, updateAlertDto: UpdateAlertDto, actorUserId: number): Promise<string>
    {
+      // An empty body made TypeORM throw UpdateValuesMissingError, which surfaced as a 500.
+      if(updateAlertDto.title == null && updateAlertDto.severity == null){
+        throw new BadRequestException('Nothing to update');
+      }
       const alert = await this.getAlertById(workspaceId, alertId);
       if(alert != null){
-        const res = (await this.alertRepo.update({ id: alert.id }, updateAlertDto)).affected;
+        const changes: { title?: string; severity?: AlertSeverity } = {};
+        if(updateAlertDto.title != null) changes.title = updateAlertDto.title;
+        if(updateAlertDto.severity != null) changes.severity = updateAlertDto.severity;
+        const res = (await this.alertRepo.update({ id: alert.id, workspaceId: workspaceId }, changes)).affected;
         if(res != null && res > 0){
             await this.addHistory(alert.id, AlertHistoryKind.UPDATED, actorUserId, 'Alert updated');
 
@@ -270,6 +314,9 @@ async getAlertHistory(workspaceId: number, alertId: number): Promise<AlertHistor
 
  async getStatistics(workspaceId: number, from?: Date, to?: Date)
  {
+        if(from && to && from > to){
+            throw new BadRequestException('"from" must be before "to"');
+        }
         const base = () => {
          const qb = this.alertRepo.createQueryBuilder('alert')
                 .where('alert.workspaceId = :workspaceId', { workspaceId });

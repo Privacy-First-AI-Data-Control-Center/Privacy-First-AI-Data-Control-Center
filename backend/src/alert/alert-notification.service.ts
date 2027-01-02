@@ -44,7 +44,12 @@ export class AlertNotificationService {
             return;
          }
 
+         // ownerUser is nullable (ON DELETE SET NULL); skip instead of throwing on owner.email.
          const owner = workspace.ownerUser;
+         if(!owner?.email)
+         {
+            return;
+         }
          await this.send(owner.email);
 
 

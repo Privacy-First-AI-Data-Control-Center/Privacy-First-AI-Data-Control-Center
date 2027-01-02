@@ -48,7 +48,7 @@ export class DeletionRequestsService {
 
         const scope={from:dto.from??null, to:dto.to??null,eventTypeCode:dto.eventTypeCode??null}
 
-        const request= await this.deletionRepo.create(
+        const request= this.deletionRepo.create(
             {
                 workspaceId:workspaceId,
                 requestedBy:userId,
@@ -107,7 +107,7 @@ export class DeletionRequestsService {
         }
 
         const res= await this.deletionRepo.update(
-            { id:requestId, status:DeletionStatus.PENDING},
+            { id:requestId, workspaceId:workspaceId, status:DeletionStatus.PENDING},
             { status: DeletionStatus.CANCELLED, completedAt: new Date()}
         )
 

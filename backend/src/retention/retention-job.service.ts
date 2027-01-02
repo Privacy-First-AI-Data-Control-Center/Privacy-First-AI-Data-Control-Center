@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { In, LessThan, Repository } from 'typeorm';
@@ -11,6 +11,8 @@ import { ActorType } from '../audit-logs/enum/actor-type.js';
 
 @Injectable()
 export class RetentionJobService {
+    private readonly logger = new Logger(RetentionJobService.name);
+
     constructor(
         @InjectRepository(RetentionSettings) private retentionRepo: Repository<RetentionSettings>,
         @InjectRepository(Alerts) private alertRepo: Repository<Alerts>,
@@ -27,8 +29,17 @@ export class RetentionJobService {
             }
         });
 
+        // One failing workspace must not stop retention for every workspace after it.
         for(const setting of settings){
-            await this.applySetting(setting);
+            try{
+                await this.applySetting(setting);
+            }
+            catch(err){
+                this.logger.error(
+                    `Retention failed for setting=${setting.id} workspace=${setting.workspaceId}`,
+                    err instanceof Error ? err.stack : undefined,
+                );
+            }
         }
     }
 

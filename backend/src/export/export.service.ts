@@ -9,6 +9,12 @@ import { ExportStatus } from './enum/export-status.js';
 import { createReadStream, existsSync } from 'fs';
 import { ExportFormat } from './enum/export-type.js';
 
+// fileReference is an absolute path on the API server; it is only needed to stream the download.
+function toPublicExport(job: ExportJobs){
+    const { fileReference, ...rest } = job;
+    return { ...rest, fileReady: fileReference != null };
+}
+
 @Injectable()
 export class ExportService {
 
@@ -71,19 +77,24 @@ export class ExportService {
         });
 
         return {
-            ...saved,
+            ...toPublicExport(saved),
             recordsToExport: total
         };
     }
 
     async getAllExports(workspaceId:number)
     {
-      const exports= await this.exportRepo.find({where:{workspaceId:workspaceId}})
+      const exports= await this.exportRepo.find({where:{workspaceId:workspaceId}, order:{requestedAt:'DESC'}})
 
-      return exports;
+      return exports.map(toPublicExport);
     }
 
     async getExportsById(workspaceId:number, exportsId:number)
+    {
+        return toPublicExport(await this.findExport(workspaceId, exportsId));
+    }
+
+    private async findExport(workspaceId:number, exportsId:number)
     {
         const exports= await this.exportRepo.findOne({where:{workspaceId:workspaceId,id:exportsId}})
         if(exports==null)
@@ -95,16 +106,21 @@ export class ExportService {
 
     async cancelExports(workspaceId:number,exportId:number,userId:number)
     {
-        const exports= await this.getExportsById(workspaceId,exportId)
+        const exports= await this.findExport(workspaceId,exportId)
         if(exports.status!=ExportStatus.PENDING)
         {
             throw new ConflictException(`Cannot cancel an export with status ${exports.status}`);
         }
 
-        exports.status=ExportStatus.CANCELLED;
-        exports.completedAt= new Date();
-
-        await this.exportRepo.save(exports)
+        // Conditional update: the export worker may have claimed the job since we read it.
+        const res = await this.exportRepo.update(
+            { id: exports.id, workspaceId: workspaceId, status: ExportStatus.PENDING },
+            { status: ExportStatus.CANCELLED, completedAt: new Date() }
+        );
+        if(res.affected==null || res.affected==0)
+        {
+            throw new ConflictException('Export is already being processed');
+        }
          await this.auditService.log({
             workspaceId: workspaceId,
             actorUserId: userId,
@@ -118,7 +134,7 @@ export class ExportService {
 
     async downloadExports(workspaceId:number,exportId:number,userId:number)
     {
-        const exports= await this.getExportsById(workspaceId,exportId)
+        const exports= await this.findExport(workspaceId,exportId)
         if(exports.status!=ExportStatus.COMPLETED)
         {
             throw new BadRequestException(`Export is ${exports.status}, not ready for download`);

@@ -1,5 +1,5 @@
 import { Type } from "class-transformer";
-import { IsDate, IsInt, IsOptional, IsString } from "class-validator";
+import { IsDate, IsInt, IsOptional, IsString, Max, Min } from "class-validator";
 
 
 export class QueryAuditLogsDto
@@ -22,4 +22,15 @@ export class QueryAuditLogsDto
     @Type(() => Date)
     @IsDate()
     to?: Date;
+    @IsOptional()
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    page?: number;
+    @IsOptional()
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    @Max(200)
+    limit?: number;
 }

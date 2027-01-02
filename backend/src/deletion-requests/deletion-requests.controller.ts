@@ -9,7 +9,7 @@ import { WorkspaceRoles } from '../alert/guard/workspace-roles.decorator.js';
 import { Role } from '../user/enum/role.js';
 
 @ApiTags('Deletion Requests')
-@Controller('workspace/:workspaceId/deletion-requests')
+@Controller(['workspaces/:workspaceId/deletion-requests', 'workspace/:workspaceId/deletion-requests'])
 @UseGuards(JwtGuard, WorkspaceRoleGuard)
 @WorkspaceRoles(Role.OWNER, Role.ADMIN)
 export class DeletionRequestsController {

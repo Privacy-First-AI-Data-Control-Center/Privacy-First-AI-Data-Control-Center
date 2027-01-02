@@ -8,14 +8,14 @@ import { Role } from '../user/enum/role.js';
 import { QueryAuditLogsDto } from './dto/query-audit-log.dto.js';
 import { AuditLogs } from './entities/audit-logs.entity.js';
 @ApiTags('Audit Logs')
-@Controller('workspace/:workspaceId/audit-logs')
+@Controller(['workspaces/:workspaceId/audit-logs', 'workspace/:workspaceId/audit-logs'])
 @UseGuards(JwtGuard, WorkspaceRoleGuard)
 @WorkspaceRoles(Role.OWNER, Role.ADMIN)
 export class AuditLogsController {
   constructor(private readonly auditLogsService: AuditLogsService) {}
 
  @Get()
-  async getAllLogs(@Param('workspaceId', ParseIntPipe) workspaceId: number, @Query() query: QueryAuditLogsDto): Promise<AuditLogs[]>{
+  async getAllLogs(@Param('workspaceId', ParseIntPipe) workspaceId: number, @Query() query: QueryAuditLogsDto){
     return await this.auditLogsService.getAllLogs(workspaceId, query);
   }
 
