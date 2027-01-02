@@ -74,14 +74,14 @@ it('scrubs the QR, resumes after sign-in and requires explicit confirmation', as
   );
   expect(await screen.findByText(/Pairing approved/)).toBeVisible();
 });
-it('edits a policy using scoped condition DTO and preserves other fields', async () => {
+it.each([false,true])('edits a scoped block preserving other fields (device only: %s)', async (deviceOnly) => {
   const rule = {
     id: 8,
     ruleType: 'SENSITIVE_DATA',
     effect: 'BLOCK',
     position: 0,
     enabled: true,
-    condition: { filePatterns: ['*.fixture'], tools: ['Read'] },
+    condition: deviceOnly ? {deviceIds:['7']} : { filePatterns: ['*.fixture'], tools: ['Read'] },
   };
   const version = { id: 3, versionNumber: 1, policy_rules: [rule] };
   const policy = {
@@ -100,8 +100,21 @@ it('edits a policy using scoped condition DTO and preserves other fields', async
   await login();
   fireEvent.click(await screen.findByText('Inspect'));
   fireEvent.click(await screen.findByText('Edit policy'));
-  fireEvent.click(await screen.findByLabelText(/Test PC/));
-  fireEvent.click(screen.getByLabelText('Codex CLI'));
+  const device=await screen.findByLabelText(/Test PC/);
+  const broad = /Block applies to every matching action/;
+  if(deviceOnly){
+    expect(screen.getByText(broad)).toHaveTextContent('selected devices · all AI tools');
+    expect(device).toBeChecked();
+    fireEvent.click(device);
+    fireEvent.click(screen.getByText('Save version'));
+    expect(fetcher.mock.calls.some(([,o])=>o.method==='PATCH')).toBe(false);
+  }
+  expect(screen.getByText(broad)).toHaveTextContent('all workspace devices · all AI tools');
+  fireEvent.click(device);
+  if(!deviceOnly){
+    fireEvent.click(screen.getByLabelText('Codex CLI'));
+    expect(screen.queryByText(broad)).not.toBeInTheDocument();
+  }
   fireEvent.click(screen.getByText('Save version'));
   await waitFor(() =>
     expect(fetcher.mock.calls.find(([, o]) => o.method === 'PATCH')).toBeDefined(),
@@ -110,9 +123,31 @@ it('edits a policy using scoped condition DTO and preserves other fields', async
   expect(JSON.parse(String(options.body)).rules[0].condition).toEqual({
     ...rule.condition,
     deviceIds: ['7'],
-    connectors: ['codex'],
+    ...(deviceOnly?{}:{connectors: ['codex']}),
   });
 });
+it('rejects a mismatched approval and allows manual retry only after fresh pending history', async () => {
+  const path = '/workspaces/5/approvals';
+  const rows = [{ id: 'review', deviceId: '7', version: 'v1', tool: 'codex', action: 'Read',
+    status: 'pending', expiresAt: future(), createdAt: new Date().toISOString() }];
+  const fetcher = setup('/approvals', { [path]: rows }, 'ADMIN');
+  await login();
+  const approve = await screen.findByText('Approve once');
+  let release!: (value: Response) => void;
+  const refresh = new Promise<Response>((resolve) => { release = resolve; });
+  fetcher.mockResolvedValueOnce(Response.json({ status: 'denied' })).mockReturnValueOnce(refresh);
+  fireEvent.click(approve);
+  expect(await screen.findByText(/Not confirmed/)).toBeVisible();
+  expect(screen.queryByText(/Decision: denied/)).toBeNull();
+  expect(screen.queryByText('Approve once')).toBeNull();
+  release(Response.json(rows));
+  const retry = await screen.findByText('Approve once');
+  fetcher.mockResolvedValueOnce(Response.json({ status: 'approved' }));
+  fireEvent.click(retry);
+  expect(await screen.findByText(/Decision: approved/)).toBeVisible();
+  expect(fetcher.mock.calls.filter(([url]) => url.endsWith('/decision'))).toHaveLength(2);
+});
+
 it('decides only a fresh pending approval once and disables decisions offline', async () => {
   const pending = {
     id: 'req1',
@@ -243,6 +278,65 @@ it('sends only generic opt-in notifications and locks a shared session', async (
   fireEvent.click(screen.getByText('Lock now'));
   expect(await screen.findByText('Sign In')).toBeVisible();
   expect(tokenStorage.getAccessToken()).toBeNull();
+});
+async function openVersionPreview() {
+  const fetcher = setup('/simulator', {
+    '/workspaces/5/devices': [],
+    '/workspaces/5/policy': [{ id: 4, name: 'Synthetic', status: 'DISABLED' }],
+    '/workspaces/5/policy/4/versions': [{ id: 12, versionNumber: 3 }],
+    '/workspaces/5/policy/4/test': { versionId: 12, decision: 'ALLOW', reason: 'No rule matched' },
+  }, 'MEMBER');
+  await login();
+  fireEvent.click(await screen.findByRole('tab', { name: 'Test Specific Policy Version' }));
+  await screen.findByText('v3 (Latest)');
+  return fetcher;
+}
+it('rejects version previews for a different snapshot', async () => {
+  const fetcher = await openVersionPreview();
+  fetcher.mockResolvedValueOnce(Response.json({ versionId: 11, decision: 'ALLOW', reason: 'Wrong snapshot' }));
+  fireEvent.click(screen.getByText('Test Policy Version'));
+  await waitFor(() => expect(screen.queryByText('Testing Version…')).toBeNull());
+  expect(screen.queryByText('Wrong snapshot')).toBeNull();
+  expect(screen.getByText(/different version/i)).toBeVisible();
+});
+it('clears stale version previews on conflict and supports manual retry', async () => {
+  const fetcher = await openVersionPreview();
+  const run = screen.getByText('Test Policy Version');
+  fireEvent.click(run);
+  await screen.findByText('No rule matched');
+  fetcher.mockResolvedValueOnce(Response.json({ message: 'private-fixture' }, { status: 409 }));
+  fireEvent.click(run);
+  expect(run).toBeDisabled();
+  await screen.findByText('Policy version test failed');
+  expect(screen.queryByText('No rule matched')).toBeNull();
+  expect(screen.queryByText(/private-fixture/)).toBeNull();
+  expect(screen.getByText(/conflict/i)).toBeVisible();
+  fireEvent.click(run);
+  expect(await screen.findByText('No rule matched')).toBeVisible();
+  fireEvent.change(screen.getByLabelText('Synthetic Event Type'), { target: { value: 'file.edit' } });
+  expect(screen.queryByText('No rule matched')).toBeNull();
+});
+it('explains field-only version previews before and after a match check', async () => {
+  await openVersionPreview();
+  expect(screen.queryByText(/ignores device, tool, path and pattern/i)).not.toBeNull();
+  fireEvent.click(screen.getByText('Test Policy Version'));
+  await screen.findByText('No rule matched');
+  expect(screen.getByText(/field-only preview.*not permission/i)).toBeVisible();
+});
+it('labels incomplete metadata previews without claiming enforcement or approval', async () => {
+  setup('/simulator', {
+    '/workspaces/5/devices': [], '/workspaces/5/policy': [],
+    '/workspaces/5/policy/simulate': { decision: 'ALLOW', matchedRuleId: null,
+      matchedPolicyId: null, matchedPolicyName: null, categories: [],
+      reasonCode: 'NO_ACTIVE_POLICY_RULE_MATCHED', skippedPatternRules: 2 },
+  });
+  await login();
+  fireEvent.click(await screen.findByRole('button', { name: /Protected Secret File Read/i }));
+  fireEvent.click(screen.getByRole('button', { name: /Run Simulation/i }));
+  expect(await screen.findByText(/Local pattern rules skipped: 2/)).toHaveTextContent(/not permission/i);
+  expect(screen.getByText(/higher policy priority/i)).toHaveTextContent(/hard blocks cannot be approved/i);
+  expect(screen.queryByText('Enforcement Decision')).not.toBeInTheDocument();
+  expect(screen.getByText('Partial preview')).toBeVisible();
 });
 it('simulates with the selected device id', async () => {
   const fetcher = setup('/simulator', {

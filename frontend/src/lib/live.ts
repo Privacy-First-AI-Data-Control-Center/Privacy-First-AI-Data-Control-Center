@@ -26,6 +26,7 @@ export function useLive<T>(path: string | null, interval = 10000) {
   const [stale, setStale] = useState(!navigator.onLine);
   const [checked, setChecked] = useState(0);
   const [revision, reload] = useState(0);
+  const [received, setReceived] = useState(-1);
   useEffect(() => {
     if (!path) return;
     let pending: AbortController | undefined;
@@ -51,6 +52,7 @@ export function useLive<T>(path: string | null, interval = 10000) {
         if (pending !== controller) return;
         if (!Array.isArray(rows)) throw new Error();
         setData(rows);
+        setReceived(revision);
         setChecked(Date.now());
         setStale(false);
       } catch {
@@ -73,7 +75,7 @@ export function useLive<T>(path: string | null, interval = 10000) {
       document.removeEventListener('visibilitychange', refresh);
     };
   }, [path, interval, revision]);
-  return { data, checked, stale, refresh: () => reload((n) => n + 1) };
+  return { data, checked, stale, refreshing: received !== revision, refresh: () => reload((n) => n + 1) };
 }
 export interface Approval {
   id: string;

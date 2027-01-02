@@ -19,6 +19,7 @@ export interface AuthContextValue {
   login: (credentials: LoginRequest) => Promise<User>;
   register: (payload: RegisterRequest) => Promise<string | User>;
   logout: () => Promise<void>;
+  clearLocalSession: () => void;
   refreshUser: () => Promise<User | null>;
 }
 
@@ -128,9 +129,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       login,
       register,
       logout,
+      clearLocalSession,
       refreshUser,
     }),
-    [user, isLoading, login, register, logout, refreshUser],
+    [user, isLoading, login, register, logout, clearLocalSession, refreshUser],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

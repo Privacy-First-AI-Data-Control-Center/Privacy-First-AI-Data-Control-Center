@@ -11,7 +11,7 @@ for args, ports, origin in [([], [('127.0.0.1', '8080')], 'http://127.0.0.1:8080
     services = model['services']
     assert [(p.get('host_ip', ''), p['published']) for p in services['edge']['ports']] == ports
     assert all('ports' not in s for k, s in services.items() if k != 'edge')
-    for name in ['edge', 'web', 'api', 'db']:
+    for name in ['edge', 'web', 'ui', 'api', 'db']:
         assert services[name]['healthcheck']['test']
         assert services[name]['restart'] == 'unless-stopped'
     env = services['api']['environment']

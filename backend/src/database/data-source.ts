@@ -1,3 +1,4 @@
+import { Protection1900000000003 } from './migrations/1900000000003-Protection.js';
 import { Baseline1700000000000 } from './migrations/1700000000000-Baseline.js';
 import { Pairing1900000000001 } from './migrations/1900000000001-Pairing.js';
 import { Control1900000000002 } from './migrations/1900000000002-Control.js';
@@ -22,5 +23,6 @@ export const AppDataSource = new DataSource({
     AddAgentCredentialsAndEnrollmentCodes1764280000000,
     Pairing1900000000001,
     Control1900000000002,
+    Protection1900000000003,
   ],
 });

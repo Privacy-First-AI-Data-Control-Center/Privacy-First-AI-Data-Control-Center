@@ -29,6 +29,7 @@ const EFFECT_SEVERITY_ORDER: RuleEffect[] = [
 ];
 
 export interface PolicySimulationResult {
+  skippedPatternRules?: number;
   decision: RuleEffect;
   matchedPolicyId: number | null;
   matchedPolicyName: string | null;
@@ -282,6 +283,11 @@ export class PolicyService {
     });
 
     let winner: { policy: Policies; rule: PolicyRules } | null = null;
+    let skippedPatternRules = 0;
+    const localPatterns = [
+      'filePatterns', 'filePattern', 'blockedFiles', 'paths', 'commandPatterns',
+      'commandPattern', 'blockedCommands', 'pattern', 'patterns', 'regex', 'keywords',
+    ];
 
     for (const policy of activePolicies) {
       const latestVersion = await this.versionRepo.findOne({
@@ -299,6 +305,11 @@ export class PolicyService {
         .sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
 
       for (const rule of enabledRules) {
+        // A device match alone cannot establish a file or command match.
+        if (localPatterns.some(key => toNormalizedStringList(rule.condition?.[key]).length)) {
+          skippedPatternRules++;
+          continue;
+        }
         if (!this.matchesSimulation(rule, dto, categories)) {
           continue;
         }
@@ -313,8 +324,10 @@ export class PolicyService {
       }
     }
 
+    const coverage = skippedPatternRules ? { skippedPatternRules } : {};
     if (!winner) {
       return {
+        ...coverage,
         decision: RuleEffect.ALLOW,
         matchedPolicyId: null,
         matchedPolicyName: null,
@@ -325,6 +338,7 @@ export class PolicyService {
     }
 
     return {
+      ...coverage,
       decision: winner.rule.effect,
       matchedPolicyId: winner.policy.id,
       matchedPolicyName: winner.policy.name,
@@ -528,6 +542,7 @@ export class PolicyService {
       ...toNormalizedStringList(cond.connector),
     ];
     const condToolNames = [
+      ...toNormalizedStringList(cond.tools),
       ...toNormalizedStringList(cond.toolNames),
       ...toNormalizedStringList(cond.toolName),
     ];

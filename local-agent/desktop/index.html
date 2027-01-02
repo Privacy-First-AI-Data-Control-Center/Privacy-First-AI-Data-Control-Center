@@ -16,6 +16,37 @@
     </header>
     <main>
       <p id="origin"></p>
+      <section id="agySettings" hidden>
+        <h2>Antigravity</h2>
+        <p id="hookSummary" role="status"></p>
+        <p id="last-check" hidden></p>
+        <button id="hookToggle" class="primary">Check hook</button>
+        <button id="scopeToggle">Work mode</button>
+        <p>Normal and Moderate return filtered folder searches. Strict limits discovery to the protected project. Restart AGY only after turning its hook on or off.</p>
+        <details id="local-rules" hidden>
+          <summary>Folder &amp; command blocks <small>This computer only</small></summary>
+          <p>Check what Antigravity must not access. Unchecking removes your local block, not workspace protections.</p>
+          <fieldset id="rule-options" disabled>
+            <legend>Block folders and everything inside</legend>
+            <div id="rule-folders" class="rule-grid"></div>
+            <button type="button" id="rule-choose">+ Choose folders…</button>
+            <h3>Block commands and file actions</h3>
+            <div class="rule-grid" id="rule-commands">
+              <label><input type="checkbox" id="block-ls" value="ls"> List folders · ls</label>
+              <label><input type="checkbox" id="block-find" value="find"> Search folders · find</label>
+              <label><input type="checkbox" id="block-pwd" value="pwd"> Show location · pwd</label>
+              <label><input type="checkbox" id="block-terminal" value="terminal"> All terminal commands</label>
+              <label><input type="checkbox" id="block-read" value="read"> Read files</label>
+              <label><input type="checkbox" id="block-write" value="write"> Create files</label>
+              <label><input type="checkbox" id="block-edit" value="edit"> Edit files</label>
+            </div>
+            <p>Applies to supported AGY hook requests, not your own terminal. Other shell programs are not enabled here.</p>
+            <button type="button" id="rule-save" class="primary" disabled>Apply blocks</button>
+          </fieldset>
+          <button type="button" id="rule-refresh">Reload saved rules</button>
+          <p id="rule-feedback" role="status" aria-live="polite"></p>
+        </details>
+      </section>
       <div role="alert" id="error" hidden></div>
       <div role="status" id="message" hidden></div>
       <section id="welcome" hidden>
@@ -56,6 +87,42 @@
         <h1 id="workspace"></h1>
         <dl id="facts"></dl>
         <button id="refresh">Sync now</button>
+      </section>
+      <section id="mode-panel" hidden>
+        <h2>Protection mode</h2>
+        <strong id="mode-status" role="status"></strong>
+        <p id="mode-detail"></p>
+        <div class="mode-fields">
+          <label>Applies to
+            <select id="mode-tool">
+              <option value="">This device</option>
+              <option value="antigravity">Antigravity</option>
+              <option value="claude-code">Claude Code</option>
+              <option value="gemini-cli">Gemini CLI</option>
+              <option value="cursor">Cursor</option>
+              <option value="codex">Codex CLI</option>
+            </select>
+          </label>
+          <label>Mode
+            <select id="mode-choice">
+              <option value="normal">Normal</option>
+              <option value="moderate">Moderate</option>
+              <option value="strict">Strict</option>
+              <option value="">Clear preference</option>
+            </select>
+          </label>
+          <label>Duration
+            <select id="mode-duration">
+              <option value="">Until cleared</option>
+              <option value="15">15 minutes</option>
+              <option value="60">1 hour</option>
+              <option value="480">8 hours</option>
+            </select>
+          </label>
+        </div>
+        <button id="protection" class="primary">Apply mode</button>
+        <p>Tool preferences take priority on this device. Workspace minimums and rules still apply.
+           Active means this agent acknowledged its policy. Hook coverage depends on the client.</p>
       </section>
       <section id="vault" hidden>
         <details id="vault-panel">

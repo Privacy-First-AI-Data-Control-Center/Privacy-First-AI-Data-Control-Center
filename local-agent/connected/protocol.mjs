@@ -34,7 +34,7 @@ const aliases = new Map(
     web_fetch: 'WebFetch',
   }),
 );
-function normalize(id, data, post) {
+export function normalize(id, data, post) {
   const agy = id === 'antigravity';
   const name = agy ? data.toolCall?.name : data.tool_name;
   const input = agy ? data.toolCall?.args : data.tool_input;
@@ -46,6 +46,9 @@ function normalize(id, data, post) {
     !name.trim()
   )
     throw Error('Invalid input');
+  if (agy && !post && (data.hookEventName !== undefined && data.hookEventName !== 'PreToolUse' ||
+      Object.hasOwn(input,'command') && Object.hasOwn(input,'CommandLine') && input.command!==input.CommandLine))
+    throw Error('Ambiguous native operation');
   const args = { ...input };
   const path =
     input.file_path ??
@@ -58,6 +61,7 @@ function normalize(id, data, post) {
   if (input.CommandLine !== undefined) args.command = input.CommandLine;
   return {
     hook_event_name: post ? 'PostToolUse' : 'PreToolUse',
+    nativeTool: agy && !post && nativeFields.has(name) ? name : undefined,
     tool_name: aliases.get(name) ?? name,
     tool_input: args,
     cwd: data.cwd,
@@ -71,6 +75,12 @@ const nativeFields = new Map([
   ['edit_file', 'Replacement'],
   ['run_command', 'CommandLine'],
 ]);
+function safeReplacement(value) {
+  if (value.length > 65536) return false;
+  // The legacy vault broker has a single fixed executable and two constrained operands.
+  if (/^\/usr\/bin\/python3 -I -S \/opt\/privacy-first-agent\/resources\/app\/desktop\/pf_use\.py (github-profile|openai-models|custom) [a-f0-9]{12}$/.test(value)) return true;
+  return value === "printf ''" || /^printf '%s\n'(?: '[a-zA-Z0-9._ /-]+')+$/.test(value);
+}
 function validOverwrite(data, overwrite) {
   const field = nativeFields.get(data?.toolCall?.name);
   const args = data?.toolCall?.args;
@@ -81,12 +91,35 @@ function validOverwrite(data, overwrite) {
     Object.hasOwn(args, field) && typeof args[field] === 'string' &&
     overwrite && typeof overwrite === 'object' && !Array.isArray(overwrite) &&
     Object.keys(overwrite).length === 1 && Object.hasOwn(overwrite, field) &&
-    typeof overwrite[field] === 'string' && overwrite[field] !== args[field]
+    typeof overwrite[field] === 'string' && overwrite[field] !== args[field] &&
+    (field !== 'CommandLine' || safeReplacement(overwrite[field]))
   );
 }
+// The client sees only fixed guidance. Never forward rule text, matched data,
+// paths, command strings or an untrusted server-provided explanation.
+const guidance = Object.freeze({
+  prohibited: 'an active command rule prohibits this operation. Ask the user to review the rule before retrying.',
+  invalid: 'the policy could not be validated. Check policy sync before retrying.',
+  approval: 'approval is invalid or expired. Request a new one-time approval.',
+  command: 'unsupported command or shell syntax. For folder discovery use ls, pwd or find with -maxdepth 1–5 and -type d or -iname. No execution or file writes.',
+  depth: 'folder search needs one -maxdepth from 1 to 5. Use a narrower folder if needed.',
+  folder: 'folder is restricted, unavailable or linked. Choose an approved work folder under your home directory.',
+  limit: 'the folder exceeds the safe listing budget. Select a smaller project directory.',
+  scanner: 'privacy inspection could not finish. Check detector health before retrying.',
+  strict: 'Strict mode limits operations to the approved project and supported tools.',
+  local: 'a local rule restricts this folder or action. Ask the user to review the agent’s folder and command controls.',
+  metadata: 'request metadata may contain private data or could not be verified. Do not repeat private values.',
+  format: 'unsupported or incomplete tool input format. Use only the native tool fields.',
+  scope: 'operation is outside the approved project or supported tool scope. Request an approved file or folder.',
+  policy: 'an active privacy policy prohibits this action. Ask the user to review the applicable rule.',
+  file: 'a privacy rule protects the file or folder. Ask for an approved location or sanitized copy.',
+  sensitive: 'sensitive content detected. Use a sanitized copy instead of raw values.',
+});
+const knownDetail = key => typeof key === 'string' && Object.hasOwn(guidance, key);
 export function decision(id, code, body, data) {
   if (body.queued === false && !body.duplicate) throw Error('Storage failure');
   if (body.connector !== id || body.hookEventName !== 'PreToolUse') throw Error('Wrong receipt');
+  if (Object.hasOwn(body, 'agyDetail') && (id !== 'antigravity' || body.decision !== 'block' || Object.hasOwn(body, 'agyOverwrite'))) throw Error('Conflicting denial');
   if (Object.hasOwn(body, 'agyOverwrite')) {
     if (
       id === 'antigravity' &&
@@ -117,7 +150,8 @@ export function decision(id, code, body, data) {
     body.enforcement === 'deny_requested' &&
     body.hookSpecificOutput?.permissionDecision === 'deny'
   ) {
-    if (body.status === 'blocked' && body.decision === 'block') return 'block';
+    if (body.status === 'blocked' && body.decision === 'block')
+      return id === 'antigravity' && knownDetail(body.agyDetail) ? 'block:' + body.agyDetail : 'block';
     if (body.status === 'approval_required' && body.decision === 'require_approval') return 'approval';
   }
   // Generic REDACT receipts must never release the original.
@@ -156,7 +190,9 @@ export async function send(id, data, { port, webhook }, post = false) {
   return decision(id, response.statusCode, receipt, data);
 }
 export function output(id, result, data) {
-  if (id === 'antigravity' && validOverwrite(data, result?.overwrite))
+  if (id === 'antigravity' && typeof result === 'string' && result.startsWith('block:') && knownDetail(result.slice(6)))
+    return { decision: 'deny', reason: 'Blocked: ' + guidance[result.slice(6)] };
+  if (id === 'antigravity' && result?.overwrite && Object.keys(result).length === 1 && validOverwrite(data, result.overwrite))
     return { decision: 'allow', overwrite: result.overwrite };
   const deny = !['allow', 'warn', 'monitor'].includes(result);
   const reason =

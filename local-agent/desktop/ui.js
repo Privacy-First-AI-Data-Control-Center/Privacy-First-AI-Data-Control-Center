@@ -13,7 +13,7 @@ const names = {
 };
 const selected = new Set();
 let currentQR;
-for (const button of document.querySelectorAll('button:not(#vault button)'))
+for (const button of document.querySelectorAll('button:not(#vault button):not(#local-rules button)'))
   button.onclick = () => {
     const action = button.id;
     if (action === 'manual') {
@@ -55,9 +55,119 @@ function tools(v) {
     el('tools').append(row);
   }
 }
+// This panel uses dedicated local IPC. Paths never enter tools, ordinary status,
+// the connected dashboard or an activity record.
+const rulesPanel=el('local-rules');
+let rulesRevision=null, editingRules=false, rulesBusy=false, ruleHookOn=false;
+const ruleInputs=id=>[...el(id).querySelectorAll('input')];
+function folderRows(choices,checked){
+  const list=el('rule-folders');list.replaceChildren();
+  for(const path of new Set([...choices,...checked])){
+    const label=document.createElement('label'),box=document.createElement('input');
+    box.type='checkbox';box.value=path;box.checked=checked.includes(path);
+    const name=document.createElement('span');name.textContent=path;
+    label.append(box,name);list.append(label);
+  }
+}
+function dirtyRules(){
+  editingRules=true;el('rule-save').disabled=false;
+  text('rule-feedback','Not applied yet. Review your choices and apply blocks.');
+}
+const selectedValues=id=>ruleInputs(id).filter(box=>box.checked).map(box=>box.value);
+async function rulesAction(op){
+  if(rulesBusy||!window.localRules)return;
+  rulesBusy=true;el('rule-options').disabled=el('rule-refresh').disabled=true;
+  try{
+    const request={op};
+    if(op==='save')request.rules={revision:rulesRevision,folders:selectedValues('rule-folders'),commands:selectedValues('rule-commands')};
+    const result=await window.localRules.invoke(request);
+    if(!result||result.failed)throw Error();
+    if(result.cancelled){text('rule-feedback','Cancelled. Saved blocks are unchanged.');return;}
+    if(op==='choose'){
+      folderRows(ruleInputs('rule-folders').map(x=>x.value),[...selectedValues('rule-folders'),...result.folders]);
+      dirtyRules();return;
+    }
+    if(!Number.isSafeInteger(result.revision))throw Error();
+    rulesRevision=result.revision;
+    folderRows(result.choices,result.folders);
+    for(const box of ruleInputs('rule-commands'))box.checked=result.commands.includes(box.value);
+    el('rule-save').disabled=true;editingRules=false;
+    text('rule-feedback',`Saved: ${result.folders.length} folders · ${result.commands.length} actions. `+
+      (ruleHookOn?'Applies on the next hook request.':'Turn on the AGY hook to enforce.'));
+  }catch{
+    rulesRevision=null;text('rule-feedback','Could not verify the rules. Reload and check your selection. Choose real folders, not links.');
+  }finally{
+    el('rule-options').disabled=rulesRevision===null;el('rule-refresh').disabled=false;rulesBusy=false;
+  }
+}
+rulesPanel.ontoggle=()=>{if(rulesPanel.open&&!editingRules)void rulesAction('list');};
+el('rule-options').onchange=dirtyRules;
+for(const op of ['choose','save','refresh'])el('rule-'+op).onclick=()=>rulesAction(op==='refresh'?'list':op);
+let modeView, previousScope;
+function showMode(v) {
+  modeView = v;
+  const p = v.protection;
+  const tool = el('mode-tool').value;
+  const select = el('mode-choice');
+  const duration = el('mode-duration');
+  const disabled = !p || !v.port || v.busy || v.connection !== 'Online' || (v.sync && v.sync !== 'applied');
+  el('mode-panel').hidden = !v.port;
+  el('protection').disabled = select.disabled = el('mode-tool').disabled = duration.disabled = !!disabled;
+  if (!p) {
+    previousScope = null;
+    text('mode-status','Waiting for a validated policy');
+    text('mode-detail','');
+    return;
+  }
+  const minimum = tool ? p.floors[tool] : p.minimum;
+  const mode = tool ? p.tools[tool] : p.mode;
+  const modes = ['normal','moderate','strict'];
+  const title = m => m[0].toUpperCase()+m.slice(1);
+  const scope = [v.workspace,v.device,p.revision,tool,mode,minimum].join('/');
+  if (previousScope !== scope) {
+    select.value = mode;
+    duration.value = '';
+    previousScope = scope;
+  }
+  for (const option of select.options)
+    option.disabled = !!option.value && modes.indexOf(option.value) < modes.indexOf(minimum);
+  duration.disabled = !!disabled || !select.value;
+  text('mode-status', (v.acknowledged ? 'Active' : 'Pending') + ' · ' + title(mode));
+  text('mode-detail', (tool ? names[tool] : 'Device') + ' · Minimum ' + title(minimum) +
+    (p.nextExpiry ? ' · Next expiry ' + date(p.nextExpiry) : ''));
+}
+el('mode-tool').onchange = el('mode-choice').onchange = () => showMode(modeView);
+el('protection').onclick = () => {
+  const mode = el('mode-choice').value || null;
+  window.agent.send('protection', {tool:el('mode-tool').value || null, mode,
+    minutes:mode && el('mode-duration').value ? Number(el('mode-duration').value) : null});
+};
 window.agent.listen((v) => {
-  for (const button of document.querySelectorAll('button:not(#vault button)'))
+  for (const button of document.querySelectorAll('button:not(#vault button):not(#local-rules button)'))
     button.disabled = !!v.busy && button.id !== 'quit';
+  showMode(v);
+  el('agySettings').hidden = !v.hookState;
+  const feedback={filtered:'Filtered results sent to AGY.',snapshot:'Checked file replacement sent to AGY.',
+    allowed:'Allowed by the agent.',local:'Blocked by your local settings. Check the list below.',
+    format:'Unsupported tool or extra command options.',metadata:'Could not clear the request details for sensitive data.',
+    scope:'Outside the supported folder or command scope.',policy:'Blocked by a protection rule.',
+    unavailable:'Could not finish inspection. Check agent health.',approval:'Approval required.'};
+  el('last-check').hidden=!Object.hasOwn(feedback,v.lastAgyCheck);
+  if(!el('last-check').hidden)text('last-check','Last AGY check: '+feedback[v.lastAgyCheck]);
+  ruleHookOn=v.hookState==='on';
+  rulesPanel.hidden=!v.localControls || !v.port || !window.localRules;
+  const on = v.hookState === 'on', off = v.hookState === 'off', work = v.workMode === 'work';
+  text('hookSummary', (on ? 'Hook configured' : off ? 'Hook OFF · AGY is not protected' : 'Check hook configuration') +
+    (v.port ? '' : ' · Listener unavailable') + (v.protection ? ` · Policy: ${v.protection.tools.antigravity} (${v.sync})` : v.workMode ? (work ? ' · Work mode' : ' · Strict project mode') : ''));
+  const toggle = el('hookToggle');
+  toggle.textContent = on ? 'Turn hook OFF' : 'Turn hook ON';
+  toggle.disabled = !!v.busy || (!on && (!off || !v.port));
+  toggle.onclick = () => window.agent.send(on ? 'hookOff' : 'hookOn');
+  const scope = el('scopeToggle');
+  scope.hidden = !v.workMode;
+  scope.disabled = !!v.busy || !v.port || !v.workMode;
+  scope.textContent = work ? 'Use strict project mode' : 'Use work mode';
+  scope.onclick = () => window.agent.send(work ? 'strictMode' : 'workMode');
   text('version', v.agentVersion);
   text('origin', v.origin);
   text('status', v.busy ? 'Working…' : v.connection);

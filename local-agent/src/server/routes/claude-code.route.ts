@@ -1,4 +1,7 @@
-import type { ProtectedProject, LocalBlock } from '../../policy/protected-project.js';
+import {z} from 'zod';
+import {knownDiscoveryFields} from '../../policy/selective-list.js';
+import {localCheck} from '../../policy/local-controls.js';
+import { discover, type ProtectedProject, type LocalBlock, type Check } from '../../policy/protected-project.js';
 import { writeDenial } from '../../policy/strict-write.js';
 import {inspectActivity,type ActivityScanner} from '../../events/model-audit.js';
 import type { FastifyInstance } from 'fastify';
@@ -10,6 +13,14 @@ import {
 } from '../../connectors/claude-code/hook-handler.js';
 import type { PolicyEngineService } from '../../policy/policy-engine.service.js';
 import { createWebhookAuthPreHandler } from '../../security/webhook-auth.js';
+
+const taskUpdate=z.strictObject({todos:z.array(z.strictObject({
+  content:z.string().trim().min(1).max(512),activeForm:z.string().trim().min(1).max(512),
+  status:z.enum(['pending','in_progress','completed'])
+})).max(32)});
+function cleanAudit(a:Awaited<ReturnType<typeof inspectActivity>>){
+  return a.modelStatus==='onnx' && !a.modelCategories.length && !a.auditMaskCount && !a.modelCount;
+}
 
 export interface ClaudeCodeRouteOptions {
   project?:ProtectedProject;
@@ -45,6 +56,11 @@ export async function registerClaudeCodeRoute(
     configService.localWebhookToken,
   );
 
+  // Volatile, process-local feedback for the existing desktop window. Do not
+  // copy payload fields into diagnostics or upload rule selections.
+  type CheckLabel='local'|'format'|'scope'|'metadata'|'policy'|'filtered'|'snapshot'|'allowed'|'unavailable'|'approval';
+  let lastCheck:CheckLabel|undefined;
+  Object.defineProperty(app,'lastAgyCheck',{get:()=>lastCheck});
   for (const { path, connector } of HOOK_ROUTES) {
     app.post(
       path,
@@ -83,6 +99,9 @@ export async function registerClaudeCodeRoute(
             ? approvalIdHeader.trim()
             : undefined;
 
+        const isAgy=connector==='antigravity'&&parseResult.data.hook_event_name==='PreToolUse';
+        let cause:CheckLabel='policy';
+        let detail:Check['detail']|'strict'|undefined;
         let evaluation;
         let receipt;
         let commit:(()=>Record<string,string>)|undefined;
@@ -91,16 +110,79 @@ export async function registerClaudeCodeRoute(
           const payload=parseResult.data;
           const ctx=hookHandler.inspectionContext(payload,connector);
           const pilot=connector==='antigravity' && payload.hook_event_name==='PreToolUse' ? options.project : undefined;
+          // Coalesce concurrent downloads. Apply dashboard changes before evaluation,
+          // not after the previous snapshot has already authorized an operation.
+          if(payload.hook_event_name==='PreToolUse' && policyEngine?.status().protection){
+            await policyEngine.syncFromBackend();
+          }
+          const before=policyEngine?.status();
+          const mode=payload.hook_event_name==='PreToolUse'?before?.protection?.tools[connector]:undefined;
+          const local=connector==='antigravity'&&payload.hook_event_name==='PreToolUse'?localCheck(payload):undefined;
+          const current=()=>{
+            if(local&&!local.current())return false;
+            const now=policyEngine?.status();
+            return !mode || (now?.version===before?.version && now?.protection?.tools[connector]===mode &&
+              now.protection.nextExpiry===before?.protection?.nextExpiry);
+          };
           let localBlock:LocalBlock|undefined;
           let valid:(()=>boolean)|undefined;
           let audit;
-          if(pilot && policyEngine){
-            const pre=policyEngine.evaluateHook(payload,connector,ctx);
+          if(local?.blocked && policyEngine){
+            cause='local';
+            localBlock='STRICT_SCOPE_DENIED';
+            audit={modelStatus:'skipped',inspectionScope:'not_inspected'} as const;
+          }else if((pilot || mode) && policyEngine){
+            const pre=policyEngine.evaluateHook(payload,connector,{...ctx,modeChecked:true});
             if(pre.decision==='BLOCK'){
               audit={modelStatus:'skipped',inspectionScope:'not_inspected'} as const;
             }else{
-              const check=await pilot.check(payload,options.activityScanner,ctx.detectedCategories??[],!!ctx.incomplete,
-                text=>hookHandler.contentSensitive(text));
+              const exclude=(path:string)=>{
+                if(local?.excluded(path)||hookHandler.contentSensitive(path))return true;
+                const sample={...payload,tool_name:'Read',tool_input:{file_path:path}};
+                return [sample,{...payload,tool_input:{...payload.tool_input,file_path:path}}].some(operation=>{
+                  const result=policyEngine.evaluateHook(operation,connector,{modeChecked:true,...hookHandler.inspectionContext(operation,connector)});
+                  return !['ALLOW','WARN'].includes(result.decision);
+                });
+              };
+              let check:Check;
+              if(mode){
+                const blocked:Check={denial:'STRICT_SCOPE_DENIED',audit:{modelStatus:'skipped',inspectionScope:'not_inspected'}};
+                check=blocked;
+                const native=payload.nativeTool;
+                const input=payload.tool_input??{};
+                const expected={read_file:'Read',write_file:'Write',edit_file:'Edit',run_command:'Bash'};
+                const metadata={...input};
+                if(native==='write_file')delete metadata.Content;
+                if(native==='edit_file')delete metadata.Replacement;
+                const metadataReport=await inspectActivity(options.activityScanner,metadata);
+                const safeMetadata=cleanAudit(metadataReport)&&!hookHandler.contentSensitive(JSON.stringify(metadata));
+                cause=!safeMetadata?'metadata':(!native||ctx.incomplete||
+                  (native==='run_command'&&!knownDiscoveryFields(input)))?'format':'scope';
+                if(connector==='claude-code'&&mode!=='strict'&&payload.tool_name==='TodoWrite'&&taskUpdate.safeParse(input).success&&safeMetadata&&!ctx.incomplete){
+                  check={audit:metadataReport,valid:()=>true};
+                }
+                if(safeMetadata && connector==='antigravity' && native && expected[native]===payload.tool_name && !ctx.incomplete){
+                  if(native==='run_command'&&!pilot){
+                    check=await discover(payload,options.activityScanner,mode,exclude);
+                  }else if(pilot && (native==='run_command'||(input.Path===input.file_path&&
+                    (native!=='read_file'||Object.keys(input).every(k=>['Path','file_path'].includes(k)||
+                       (['toolSummary','explanation','Description'].includes(k)&&typeof input[k]==='string'&&input[k].length<=1024)))))){
+                    check=await pilot.check(payload,options.activityScanner,ctx.detectedCategories??[],false,
+                      text=>hookHandler.contentSensitive(text),mode,text=>hookHandler.contentCategories(text),exclude,
+                      text=>!['ALLOW','WARN'].includes(policyEngine.evaluateHook(payload,connector,{
+                        ...ctx,modeChecked:true,inspectedText:text,detectedCategories:hookHandler.contentCategories(text)
+                      }).decision));
+                  }
+                  if(options.strictWrites && (native==='write_file'||native==='edit_file')){
+                    const reason=writeDenial(payload,await inspectActivity(options.activityScanner,input),ctx.detectedCategories??[],false);
+                    if(reason)check={...blocked,denial:reason};
+                  }
+                }
+              }else{
+                check=await pilot!.check(payload,options.activityScanner,ctx.detectedCategories??[],!!ctx.incomplete,
+                  text=>hookHandler.contentSensitive(text),undefined,undefined,local?.excluded);
+              }
+              if(cause==='scope')detail=mode==='strict'?'strict':check.detail;
               commit=check.commit;
               valid=check.valid;
               agyOverwrite=check.replacement;
@@ -116,11 +198,11 @@ export async function registerClaudeCodeRoute(
             ? writeDenial(payload, audit, detectedCategories, Boolean(ctx.incomplete))
             : undefined;
           evaluation = await policyEngine?.decide(payload, connector, {
-            approvalId, ...ctx, localBlock, detectedCategories, incomplete:ctx.incomplete||audit.modelStatus==='failed',
+            approvalId, ...ctx, modeChecked:!!mode, localBlock:current()?localBlock:'STRICT_SCOPE_DENIED', detectedCategories, incomplete:ctx.incomplete||audit.modelStatus==='failed',
           });
-          if(pilot && policyEngine && evaluation && evaluation.decision!=='BLOCK'){
+          if((pilot||mode) && policyEngine && evaluation && evaluation.decision!=='BLOCK'){
             let unchanged=false;
-            try { unchanged=valid?.()===true; } catch { /* target disappeared */ }
+            try { unchanged=current()&&valid?.()===true; } catch { /* target disappeared */ }
             if(!unchanged) evaluation=await policyEngine.decide(payload,connector,{...ctx,localBlock:'STRICT_SCOPE_DENIED'});
           }
           if((agyOverwrite||commit) && evaluation && !evaluation.monitorOnly && (evaluation.decision==='ALLOW'||evaluation.decision==='WARN')){
@@ -129,7 +211,9 @@ export async function registerClaudeCodeRoute(
             evaluation={...evaluation,decision:'REDACT' as const,reasonCode:agyOverwrite.CommandLine?'NO_MATCH' as const:'SECRET_REDACTED' as const,reason:null};
           }else agyOverwrite=undefined;
           receipt = await hookHandler.handleHookPayload(payload,connector,evaluation,audit);
+          if((mode && (!receipt.queued || receipt.duplicate)) || ((mode||local)&&evaluation?.decision!=='BLOCK'&&!current()))throw Error('Protection changed or queue failed');
         } catch {
+          if(isAgy)lastCheck='unavailable';
           request.log.error({ connector }, 'Hook inspection or encrypted queue unavailable');
           if (parseResult.data.hook_event_name !== 'PreToolUse' || evaluation?.monitorOnly) {
             return reply.code(503).send({ status: 'error', queued: false });
@@ -145,6 +229,9 @@ export async function registerClaudeCodeRoute(
           return reply.code(202).send(receipt);
         }
         const { decision, policyId, policyName, ruleId, reasonCode, reason, policyVersion } = evaluation;
+        if(isAgy)lastCheck=decision==='BLOCK'?(reasonCode==='STRICT_SCOPE_DENIED'?cause:'policy'):
+          decision==='REQUIRE_APPROVAL'?'approval':agyOverwrite?.CommandLine?'filtered':agyOverwrite?'snapshot':
+          decision==='REDACT'?'policy':'allowed';
         const result = { ...receipt, policyId, policyName, ruleId, reasonCode, policyVersion };
         request.log.info({ connector, decision, policyId, ruleId, reasonCode }, 'Local policy decision');
         if (evaluation.monitorOnly) {
@@ -152,6 +239,14 @@ export async function registerClaudeCodeRoute(
         }
         if (decision === 'BLOCK' || decision === 'REQUIRE_APPROVAL') {
           return reply.code(200).send({ ...result,
+            ...(isAgy&&decision==='BLOCK'?{agyDetail:
+              reasonCode==='STRICT_SCOPE_DENIED'?detail??cause:
+              reasonCode==='DANGEROUS_COMMAND_DENIED'?'prohibited':
+              reasonCode==='APPROVAL_INVALID'?'approval':
+              reasonCode==='POLICY_INVALID'?'invalid':
+              reasonCode==='SENSITIVE_FILE_DENIED'?'file':
+              reasonCode==='SENSITIVE_CONTENT_DENIED'||reasonCode==='SENSITIVE_WRITE_DENIED'?'sensitive':
+              reasonCode==='READ_SCAN_INCOMPLETE'||reasonCode==='WRITE_SCAN_INCOMPLETE'?'scanner':'policy'}:{}),
             status: decision === 'BLOCK' ? 'blocked' : 'approval_required',
             decision: decision.toLowerCase(), enforcement: 'deny_requested', reason,
             hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },

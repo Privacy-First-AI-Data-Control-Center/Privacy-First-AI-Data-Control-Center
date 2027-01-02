@@ -15,6 +15,7 @@
 
   body {
     font-family:
+      'Inter Variable',
       'Inter',
       ui-sans-serif,
       system-ui,
@@ -27,11 +28,67 @@
     color: #0f172a;
   }
 
+  :where(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='hidden']), select, textarea) {
+    min-width: 0;
+    max-width: 100%;
+    border: 1px solid #94a3b8;
+    border-radius: 0.5rem;
+    padding: 0.55rem 0.75rem;
+    background-color: white;
+    color: #0f172a;
+    font-size: 0.875rem;
+    line-height: 1.5;
+  }
+
+  :where(input, select, textarea, button):disabled {
+    cursor: not-allowed;
+  }
+
+  :where(input[type='checkbox'], input[type='radio']) {
+    accent-color: #4338ca;
+    flex-shrink: 0;
+  }
+
   code,
   pre,
   .font-mono {
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
+}
+
+@layer components {
+  .card-content {
+    padding: clamp(1rem, 3vw, 1.25rem);
+  }
+}
+
+/* Keep keyboard outlines visible even on controls using focus:outline-none. */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus-color, #4338ca);
+  outline-offset: 2px;
+}
+
+aside {
+  --focus-color: #a5b4fc;
+}
+
+main :focus-visible,
+#workspace-content {
+  scroll-margin-top: 5rem;
+}
+
+:is(input, textarea)::placeholder {
+  color: #64748b;
+}
+
+:is(input, select, textarea):is([aria-invalid='true'], :user-invalid) {
+  --focus-color: #be123c;
+  border-color: #be123c;
+}
+
+[role='alert'],
+[role='status'] {
+  overflow-wrap: anywhere;
 }
 
 /* Custom sleek scrollbars for dark sidebar and data tables */
@@ -121,6 +178,21 @@
   }
 }
 @media (max-width: 639px) {
+  .phone-nav {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .phone-nav span {
+    grid-column: 1 / -1;
+  }
+  .phone-nav a {
+    justify-content: center;
+    padding-inline: 0.25rem;
+  }
+  button[aria-controls][aria-label] {
+    display: inline-flex;
+    align-items: center;
+  }
   button,
   nav a,
   select,
@@ -151,8 +223,7 @@
     flex-wrap: wrap;
     gap: 0.25rem;
   }
-  main .grid > *,
-  main .flex > * {
+  :where(main, [role='dialog']) :is(.grid, .flex) > :not(button, input, select, textarea) {
     min-width: 0;
   }
   main .overflow-x-auto {
@@ -166,8 +237,10 @@
     padding: 0.65rem;
   }
   [role='dialog'] {
-    max-height: 96dvh;
     overflow-wrap: anywhere;
+  }
+  [role='dialog'] form .flex.justify-end {
+    flex-wrap: wrap;
   }
   [role='dialog'] .px-6 {
     padding-inline: 1rem;

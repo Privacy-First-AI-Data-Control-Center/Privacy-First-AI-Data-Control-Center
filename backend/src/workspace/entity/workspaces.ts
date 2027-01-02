@@ -16,6 +16,9 @@ import { ExportJobs } from "../../export/entities/export.entity.js";
 export class Workspaces{
     @PrimaryGeneratedColumn()
     id: number;
+    @Column({ type: 'jsonb', select: false, insert: false, update: false,
+      default: () => `'{"revision":0,"defaultMode":"moderate","floor":"normal","overrides":[]}'::jsonb` })
+    protection: unknown;
     @Column({
         nullable: false,
         type: 'varchar'

@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useState, type FormEvent } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -13,10 +13,12 @@ import {
   Card,
   CardContent,
   CardHeader,
+  CardFooter,
   EmptyState,
   ErrorBanner,
   TableSkeleton,
 } from '../components/ui';
+import { usePagedFilters } from '../hooks/usePagedFilters';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { apiClient, getApiErrorMessage } from '../lib/api';
 import { formatDateTime, formatRelativeTime } from '../lib/format';
@@ -66,65 +68,61 @@ function toIsoDate(localDateTime: string): string | undefined {
   return parsed.toISOString();
 }
 
+const PAGE_SIZE = 20;
+const DEFAULT_FILTERS = { action: '', targetType: '', from: '', to: '' };
+
 export function AuditLogsPage() {
+  const { activeWorkspaceId, activeRole } = useWorkspace();
+  return <WorkspaceAuditLogs key={`${activeWorkspaceId}:${activeRole}`} />;
+}
+
+function WorkspaceAuditLogs() {
   const { activeWorkspace, activeWorkspaceId, activeRole } = useWorkspace();
   const canViewAudit = hasPermission(activeRole, 'audit:view');
 
-  // Form filter inputs
-  const [actionInput, setActionInput] = useState('');
-  const [targetTypeInput, setTargetTypeInput] = useState('');
-  const [fromInput, setFromInput] = useState('');
-  const [toInput, setToInput] = useState('');
-
-  // Applied query filters
-  const [appliedFilters, setAppliedFilters] = useState<QueryAuditLogsParams>({});
+  const { draft, setDraft, filters, apply, page, setPage } = usePagedFilters(DEFAULT_FILTERS);
+  const [revision, setRevision] = useState(0);
+  const refresh = () => setRevision(value => value + 1);
 
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [dismissed, setDismissed] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Set<number>>(() => new Set());
 
-  const loadAuditLogs = useCallback(async () => {
-    if (!activeWorkspaceId || !canViewAudit) {
-      setLogs([]);
-      return;
-    }
-
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await apiClient.auditLogs.list(
-        activeWorkspaceId,
-        appliedFilters,
-      );
-      setLogs(Array.isArray(data) ? data : []);
-    } catch (err) {
-      setError(getApiErrorMessage(err, 'Failed to load workspace audit logs'));
-    } finally {
-      setLoading(false);
-    }
-  }, [activeWorkspaceId, canViewAudit, appliedFilters]);
+  const totalPages = Math.max(1, Math.ceil(logs.length / PAGE_SIZE));
+  const pageLogs = logs.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
   useEffect(() => {
-    void loadAuditLogs();
-  }, [loadAuditLogs]);
+    if (!activeWorkspaceId || !canViewAudit) return;
+    let cancelled = false;
+    const params: QueryAuditLogsParams = {
+      ...(filters.action.trim() && { action: filters.action.trim() }),
+      ...(filters.targetType.trim() && { targetType: filters.targetType.trim() }),
+      ...(filters.from && { from: toIsoDate(filters.from) }),
+      ...(filters.to && { to: toIsoDate(filters.to) }),
+    };
+    setLoading(true);
+    setError(null);
+    setDismissed(false);
+    apiClient.auditLogs.list(activeWorkspaceId, params).then(data => {
+      if (cancelled) return;
+      if (!Array.isArray(data)) throw new Error('Invalid audit log response');
+      setLogs(data);
+      setPage(current => Math.min(current, Math.max(1, Math.ceil(data.length / PAGE_SIZE))));
+    }).catch(err => {
+      if (cancelled) return;
+      setLogs([]);
+      setError(getApiErrorMessage(err, 'Failed to load workspace audit logs'));
+    }).finally(() => {
+      if (!cancelled) setLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [activeWorkspaceId, canViewAudit, filters, revision, setPage]);
 
   const handleApplyFilters = (event: FormEvent) => {
     event.preventDefault();
-    setAppliedFilters({
-      ...(actionInput.trim() ? { action: actionInput.trim() } : {}),
-      ...(targetTypeInput.trim() ? { targetType: targetTypeInput.trim() } : {}),
-      ...(fromInput ? { from: toIsoDate(fromInput) } : {}),
-      ...(toInput ? { to: toIsoDate(toInput) } : {}),
-    });
-  };
-
-  const handleResetFilters = () => {
-    setActionInput('');
-    setTargetTypeInput('');
-    setFromInput('');
-    setToInput('');
-    setAppliedFilters({});
+    apply({ ...draft });
   };
 
   const toggleExpanded = (logId: number) => {
@@ -155,12 +153,12 @@ export function AuditLogsPage() {
 
   return (
     <div className="space-y-5">
-      {error && (
+      {error && !dismissed && (
         <ErrorBanner
           title="Unable to load audit logs"
           message={error}
-          onRetry={() => void loadAuditLogs()}
-          onDismiss={() => setError(null)}
+          onRetry={refresh}
+          onDismiss={() => setDismissed(true)}
         />
       )}
 
@@ -175,7 +173,7 @@ export function AuditLogsPage() {
           action={
             <button
               type="button"
-              onClick={() => void loadAuditLogs()}
+              onClick={refresh}
               disabled={loading || !activeWorkspaceId}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
@@ -204,8 +202,8 @@ export function AuditLogsPage() {
                 id="audit-filter-action"
                 list="audit-action-suggestions"
                 type="text"
-                value={actionInput}
-                onChange={(e) => setActionInput(e.target.value)}
+                value={draft.action}
+                onChange={(e) => setDraft({ ...draft, action: e.target.value })}
                 placeholder="e.g., ALERT_RESOLVED"
                 className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
               />
@@ -227,8 +225,8 @@ export function AuditLogsPage() {
                 id="audit-filter-target"
                 list="audit-target-suggestions"
                 type="text"
-                value={targetTypeInput}
-                onChange={(e) => setTargetTypeInput(e.target.value)}
+                value={draft.targetType}
+                onChange={(e) => setDraft({ ...draft, targetType: e.target.value })}
                 placeholder="e.g., ALERT, RETENTION_SETTING"
                 className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
               />
@@ -249,8 +247,8 @@ export function AuditLogsPage() {
               <input
                 id="audit-filter-from"
                 type="datetime-local"
-                value={fromInput}
-                onChange={(e) => setFromInput(e.target.value)}
+                value={draft.from}
+                onChange={(e) => setDraft({ ...draft, from: e.target.value })}
                 className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
               />
             </div>
@@ -265,8 +263,8 @@ export function AuditLogsPage() {
               <input
                 id="audit-filter-to"
                 type="datetime-local"
-                value={toInput}
-                onChange={(e) => setToInput(e.target.value)}
+                value={draft.to}
+                onChange={(e) => setDraft({ ...draft, to: e.target.value })}
                 className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
               />
             </div>
@@ -281,7 +279,7 @@ export function AuditLogsPage() {
               </button>
               <button
                 type="button"
-                onClick={handleResetFilters}
+                onClick={() => apply({ ...DEFAULT_FILTERS })}
                 className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
@@ -300,10 +298,13 @@ export function AuditLogsPage() {
                 description="Select a workspace from the sidebar to inspect administrative audit logs."
               />
             </div>
-          ) : loading && logs.length === 0 ? (
-            <div className="p-5">
-              <TableSkeleton rows={6} />
+          ) : loading ? (
+            <div role="status" className="p-5">
+              <p>Loading audit logs…</p>
+              <div aria-hidden="true"><TableSkeleton rows={6} /></div>
             </div>
+          ) : error ? (
+            dismissed && <p role="status" className="p-5">Audit logs unavailable. Refresh to try again.</p>
           ) : logs.length === 0 ? (
             <div className="p-5">
               <EmptyState
@@ -341,7 +342,7 @@ export function AuditLogsPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
-                  {logs.map((log) => {
+                  {pageLogs.map((log) => {
                     const isExpanded = expandedIds.has(log.id);
                     const hasMetadata =
                       log.metadata !== null &&
@@ -473,6 +474,18 @@ export function AuditLogsPage() {
             </div>
           )}
         </CardContent>
+        {!error && logs.length > 0 && (
+          <CardFooter>
+            <nav aria-label="Audit log pages" className="flex flex-wrap items-center gap-3 text-xs text-slate-700">
+              <span>{logs.length} entries</span>
+              <button type="button" disabled={loading || page <= 1} onClick={() => setPage(page - 1)}
+                className="rounded-lg border px-3 py-2 disabled:opacity-50">Previous</button>
+              <span aria-live="polite">Page {page} / {totalPages}</span>
+              <button type="button" disabled={loading || page >= totalPages} onClick={() => setPage(page + 1)}
+                className="rounded-lg border px-3 py-2 disabled:opacity-50">Next</button>
+            </nav>
+          </CardFooter>
+        )}
       </Card>
     </div>
   );

@@ -11,6 +11,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  frontend-build:
+    name: Control Center (Next.js)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test -- --maxWorkers=2 --minWorkers=1
+      - run: npm run build
+      - run: node --test scripts/api-map.test.mjs && node scripts/api-map.mjs --check
+      - run: python3 ../deploy/check.py
+
   backend-build:
     name: Backend API (NestJS Build)
     runs-on: ubuntu-latest

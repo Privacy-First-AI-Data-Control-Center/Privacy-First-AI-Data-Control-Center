@@ -1,18 +1,15 @@
 import { useState, type FormEvent } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import {
-  Eye,
-  EyeOff,
   Loader2,
   ShieldCheck,
   UserPlus,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { FormField } from '../components/ui/FormField';
+import { registerSchema, useFormValidation } from '../lib/forms';
 import { getApiErrorMessage } from '../lib/api';
 import { ErrorBanner } from '../components/ui';
-
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const USERNAME_PATTERN = /^[a-zA-Z0-9._-]{3,40}$/;
 
 export function RegisterPage() {
   const { isAuthenticated, isLoading, register } = useAuth();
@@ -26,55 +23,34 @@ export function RegisterPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { errors, validate } = useFormValidation(registerSchema, {
+    displayName, username, email, password, confirmPassword,
+  });
 
   if (!isLoading && isAuthenticated) {
     return <Navigate to="/" replace />;
   }
 
-  const handleSubmit = async (event: FormEvent) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-
-    const trimmedDisplayName = displayName.trim();
-    const trimmedUsername = username.trim();
-    const trimmedEmail = email.trim().toLowerCase();
-
-    if (trimmedDisplayName.length < 3) {
-      setError('Display name must be at least 3 characters.');
-      return;
-    }
-    if (!USERNAME_PATTERN.test(trimmedUsername)) {
-      setError(
-        'Username must be 3-40 characters using letters, numbers, dots, underscores, or hyphens.',
-      );
-      return;
-    }
-    if (!EMAIL_PATTERN.test(trimmedEmail)) {
-      setError('Please enter a valid email address.');
-      return;
-    }
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters.');
-      return;
-    }
-    if (password !== confirmPassword) {
-      setError('Passwords do not match.');
-      return;
-    }
+    if (submitting) return;
+    setError(null);
+    const data = validate(event.currentTarget);
+    if (!data) return;
 
     setSubmitting(true);
-    setError(null);
     try {
       await register({
-        displayName: trimmedDisplayName,
-        username: trimmedUsername,
-        email: trimmedEmail,
-        passwordHash: password,
+        displayName: data.displayName,
+        username: data.username,
+        email: data.email,
+        passwordHash: data.password,
       });
 
       navigate('/login', {
         replace: true,
         state: {
-          registeredUserId: trimmedEmail,
+          registeredUserId: data.email,
           notice: 'Account created successfully. Sign in to set up your first workspace.',
         },
       });
@@ -166,126 +142,79 @@ export function RegisterPage() {
               />
             )}
 
-            <form onSubmit={handleSubmit} noValidate className="mt-6 space-y-4">
-              <div>
-                <label
-                  htmlFor="register-display-name"
-                  className="block text-xs font-semibold uppercase tracking-wider text-slate-600"
-                >
-                  Display Name
-                </label>
-                <input
-                  id="register-display-name"
-                  name="displayName"
+            <form aria-busy={submitting} onSubmit={handleSubmit} noValidate className="mt-6 space-y-4">
+              <FormField
+                label="Display Name"
+                id="register-display-name"
+                name="displayName"
+                type="text"
+                autoComplete="name"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="Alex Rivera"
+                required
+                minLength={3}
+                error={errors.displayName}
+                disabled={submitting}
+              />
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <FormField
+                  label="Username"
+                  id="register-username"
+                  name="username"
                   type="text"
-                  autoComplete="name"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="Alex Rivera"
+                  autoComplete="username"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="arivera"
                   required
                   minLength={3}
-                  className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                  error={errors.username}
+                  disabled={submitting}
                 />
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor="register-username"
-                    className="block text-xs font-semibold uppercase tracking-wider text-slate-600"
-                  >
-                    Username
-                  </label>
-                  <input
-                    id="register-username"
-                    name="username"
-                    type="text"
-                    autoComplete="username"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="arivera"
-                    required
-                    minLength={3}
-                    className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="register-email"
-                    className="block text-xs font-semibold uppercase tracking-wider text-slate-600"
-                  >
-                    Work Email
-                  </label>
-                  <input
-                    id="register-email"
-                    name="email"
-                    type="email"
-                    autoComplete="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="alex@example.test"
-                    required
-                    className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="register-password"
-                  className="block text-xs font-semibold uppercase tracking-wider text-slate-600"
-                >
-                  Password
-                </label>
-                <div className="relative mt-1.5">
-                  <input
-                    id="register-password"
-                    name="password"
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Minimum 6 characters"
-                    required
-                    minLength={6}
-                    className="block w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-3.5 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:text-slate-600"
-                  >
-                    {showPassword ? (
-                      <EyeOff className="h-4 w-4" />
-                    ) : (
-                      <Eye className="h-4 w-4" />
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="register-confirm-password"
-                  className="block text-xs font-semibold uppercase tracking-wider text-slate-600"
-                >
-                  Confirm Password
-                </label>
-                <input
-                  id="register-confirm-password"
-                  name="confirmPassword"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Re-enter your password"
+                <FormField
+                  label="Work Email"
+                  id="register-email"
+                  name="email"
+                  type="email"
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="alex@example.test"
                   required
-                  minLength={6}
-                  className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                  error={errors.email}
+                  disabled={submitting}
                 />
               </div>
+              <FormField
+                label="Password"
+                id="register-password"
+                name="password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="new-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Minimum 6 characters"
+                required
+                minLength={6}
+                onTogglePassword={() => setShowPassword(prev => !prev)}
+                error={errors.password}
+                disabled={submitting}
+              />
+              <FormField
+                label="Confirm Password"
+                id="register-confirm-password"
+                name="confirmPassword"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Re-enter your password"
+                required
+                minLength={6}
+                error={errors.confirmPassword}
+                disabled={submitting}
+              />
 
               <button
                 type="submit"

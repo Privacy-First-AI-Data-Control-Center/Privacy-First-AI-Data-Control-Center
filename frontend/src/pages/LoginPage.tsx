@@ -2,8 +2,6 @@ import { useState, type FormEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import {
   CheckCircle2,
-  Eye,
-  EyeOff,
   Loader2,
   Lock,
   ShieldCheck,
@@ -11,7 +9,10 @@ import {
   TerminalSquare,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { getApiErrorMessage } from '../lib/api';
+import { FormField } from '../components/ui/FormField';
+import { loginSchema, resetSchema, useFormValidation } from '../lib/forms';
+import { apiClient, getApiErrorMessage } from '../lib/api';
+import { Modal } from '../components/ui/Modal';
 import { ErrorBanner } from '../components/ui';
 
 interface LoginLocationState {
@@ -20,7 +21,47 @@ interface LoginLocationState {
   notice?: string;
 }
 
+function ResetPassword({ close }: { close: (done: boolean) => void }) {
+  const [values, setValues] = useState({ token: '', newPassword: '', confirmPassword: '' });
+  const { errors, validate } = useFormValidation(resetSchema, values);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    setFailed(false);
+    const data = validate(event.currentTarget);
+    if (!data) return;
+    setBusy(true);
+    try {
+      const reply = await apiClient.auth.resetPassword({ token: data.token, newPassword: data.newPassword });
+      if (reply?.success !== true) throw new Error();
+      close(true);
+    } catch {
+      setFailed(true);
+      setBusy(false);
+    }
+  }
+
+  return <Modal open title="Choose a new password" onClose={() => { if (!busy) close(false); }}>
+    <form noValidate onSubmit={submit} className="space-y-4 text-sm text-slate-700">
+      <p>Use an existing reset token and at least six characters for your password. This page cannot issue tokens.</p>
+      {failed && <p role="alert">Reset not confirmed. Check your connection and make sure the token is valid and unused.</p>}
+      {([['token', 'Reset token'], ['newPassword', 'New password'], ['confirmPassword', 'Confirm new password']] as const).map(([name, label]) => (
+        <FormField key={name} id={`reset-${name}`} name={name} label={label} type="password" required
+          autoComplete={name === 'token' ? 'off' : 'new-password'} disabled={busy} error={errors[name]}
+          value={values[name]} onChange={e => setValues({ ...values, [name]: e.target.value })} />
+      ))}
+      <button disabled={busy} className="w-full rounded-lg bg-indigo-700 py-3 font-semibold text-white disabled:opacity-60">
+        {busy ? 'Resetting…' : 'Reset password'}
+      </button>
+    </form>
+  </Modal>;
+}
+
 export function LoginPage({pairing=false}:{pairing?:boolean}={}) {
+  const [reset, setReset] = useState<'idle' | 'open' | 'done'>('idle');
   const { isAuthenticated, isLoading, login } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
@@ -31,6 +72,7 @@ export function LoginPage({pairing=false}:{pairing?:boolean}={}) {
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { errors, validate } = useFormValidation(loginSchema, { userId, password });
 
   const target = state.from?.pathname;
   const redirectTo = pairing ? '/pair' : target && /^\/[a-z-]*$/.test(target) && target !== '/login' ? target : '/';
@@ -38,22 +80,16 @@ export function LoginPage({pairing=false}:{pairing?:boolean}={}) {
     return <Navigate to={redirectTo} replace />;
   }
 
-  const handleSubmit = async (event: FormEvent) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const trimmedId = userId.trim();
-    if (!trimmedId) {
-      setError('Please enter your username or email address.');
-      return;
-    }
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters.');
-      return;
-    }
+    if (submitting) return;
+    setError(null);
+    const data = validate(event.currentTarget);
+    if (!data) return;
 
     setSubmitting(true);
-    setError(null);
     try {
-      await login({ userId: trimmedId, password });
+      await login(data);
       navigate(redirectTo, { replace: true });
     } catch (err) {
       setError(getApiErrorMessage(err, 'Invalid credentials. Please try again.'));
@@ -188,61 +224,35 @@ export function LoginPage({pairing=false}:{pairing?:boolean}={}) {
               />
             )}
 
-            <form onSubmit={handleSubmit} noValidate className="mt-6 space-y-4">
-              <div>
-                <label
-                  htmlFor="login-user-id"
-                  className="block text-xs font-semibold uppercase tracking-wider text-slate-600"
-                >
-                  Username or Email
-                </label>
-                <input
-                  id="login-user-id"
-                  name="userId"
-                  type="text"
-                  autoComplete="username"
-                  value={userId}
-                  onChange={(e) => setUserId(e.target.value)}
-                  placeholder="operator@organization.test"
-                  required
-                  className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="login-password"
-                  className="block text-xs font-semibold uppercase tracking-wider text-slate-600"
-                >
-                  Password
-                </label>
-                <div className="relative mt-1.5">
-                  <input
-                    id="login-password"
-                    name="password"
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter your password"
-                    required
-                    minLength={6}
-                    className="block w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-3.5 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:text-slate-600"
-                  >
-                    {showPassword ? (
-                      <EyeOff className="h-4 w-4" />
-                    ) : (
-                      <Eye className="h-4 w-4" />
-                    )}
-                  </button>
-                </div>
-              </div>
+            <form aria-busy={submitting} onSubmit={handleSubmit} noValidate className="mt-6 space-y-4">
+              <FormField
+                label="Username or Email"
+                id="login-user-id"
+                name="userId"
+                type="text"
+                autoComplete="username"
+                value={userId}
+                onChange={(e) => setUserId(e.target.value)}
+                placeholder="operator@organization.test"
+                required
+                error={errors.userId}
+                disabled={submitting}
+              />
+              <FormField
+                label="Password"
+                id="login-password"
+                name="password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Enter your password"
+                required
+                minLength={6}
+                onTogglePassword={() => setShowPassword(prev => !prev)}
+                error={errors.password}
+                disabled={submitting}
+              />
 
               <button
                 type="submit"
@@ -253,6 +263,14 @@ export function LoginPage({pairing=false}:{pairing?:boolean}={}) {
                 {submitting ? 'Authenticating…' : 'Sign In'}
               </button>
             </form>
+            <button disabled={submitting} className="w-full py-3 text-sm font-semibold text-indigo-700" onClick={() => {
+              setError(null);
+              setPassword('');
+              setShowPassword(false);
+              setReset('open');
+            }}>Use a reset token</button>
+            {reset === 'open' && <ResetPassword close={done => setReset(done ? 'done' : 'idle')} />}
+            {reset === 'done' && <p role="status" className="text-sm text-emerald-800">Password reset. Sign in with your new password.</p>}
 
             <div className="mt-6 border-t border-slate-100 pt-5 text-center text-xs text-slate-500">
               Need an operator account?{' '}
@@ -262,6 +280,9 @@ export function LoginPage({pairing=false}:{pairing?:boolean}={}) {
               >
                 Create an account
               </Link>
+              {!import.meta.env?.VITE_LEGACY && <nav className="mt-4 flex justify-center gap-5 font-semibold text-indigo-700" aria-label="Help">
+                <a href="/guide">Setup guide</a><a href="/status">Service status</a>
+              </nav>}
             </div>
           </div>
         </div>

@@ -24,7 +24,7 @@ import {
   PolicyEffectBadge,
 } from '../components/ui';
 import { useWorkspace } from '../context/WorkspaceContext';
-import { apiClient, getApiErrorMessage } from '../lib/api';
+import { ApiError, apiClient, getApiErrorMessage } from '../lib/api';
 import { formatDateTime } from '../lib/format';
 import { hasPermission } from '../lib/rbac';
 import type {
@@ -335,6 +335,7 @@ export function SimulatorPage() {
     };
 
     setTestingPolicy(true);
+    setTestResult(null);
     setTestError(null);
     try {
       const response = await apiClient.policies.test(
@@ -342,10 +343,16 @@ export function SimulatorPage() {
         Number(selectedPolicyId),
         payload,
       );
+      if (payload.versionId !== undefined && response.versionId !== payload.versionId) {
+        setTestError('The server returned a different version. Reselect the version and try again.');
+        return;
+      }
       setTestResult(response);
     } catch (err) {
       setTestError(
-        getApiErrorMessage(err, 'Failed to test selected policy version'),
+        err instanceof ApiError && err.statusCode === 409
+          ? 'Version conflict. Check the selected version before retrying.'
+          : 'Could not test this version. Check the inputs and try again.',
       );
     } finally {
       setTestingPolicy(false);
@@ -743,7 +750,7 @@ export function SimulatorPage() {
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
                       <div>
                         <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                          Enforcement Decision
+                          Metadata preview
                         </p>
                         <div className="mt-2">
                           <PolicyEffectBadge
@@ -762,6 +769,16 @@ export function SimulatorPage() {
                       </div>
                     </div>
 
+                    {!!simResult.skippedPatternRules && (
+                      <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+                        Local pattern rules skipped: {simResult.skippedPatternRules}. This partial result is not permission to proceed. Test on the device with synthetic data.
+                      </p>
+                    )}
+                    <p className="text-sm text-slate-700">
+                      The strongest matching effect wins: Block, Require approval, Redact, Warn, then Allow.
+                      For equal effects, higher policy priority comes first, then newer policies and lower rule positions within each policy.
+                      Device safeguards still apply. Hard blocks cannot be approved.
+                    </p>
                     <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div className="rounded-lg border border-slate-200/80 bg-white p-3">
                         <dt className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
@@ -783,7 +800,7 @@ export function SimulatorPage() {
                             </span>
                           ) : (
                             <span className="font-normal text-slate-500">
-                              None matched (default allow)
+                              No evaluated metadata rule matched
                             </span>
                           )}
                         </dd>
@@ -861,9 +878,9 @@ export function SimulatorPage() {
                             <span className="truncate text-xs font-semibold text-slate-900">
                               {entry.label}
                             </span>
-                            <PolicyEffectBadge
-                              effect={entry.response.decision}
-                            />
+                            {entry.response.skippedPatternRules ? (
+                              <span className="shrink-0 text-xs text-amber-900">Partial preview</span>
+                            ) : <PolicyEffectBadge effect={entry.response.decision} />}
                           </div>
                           <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-500">
                             <span className="truncate font-mono">
@@ -890,7 +907,7 @@ export function SimulatorPage() {
             <Card>
               <CardHeader
                 title="Test Specific Policy Version"
-                subtitle="Target a single policy and optional historical version via POST /policy/:policyId/test."
+                subtitle="Each enabled rule checks one field: event type, connector or sensitive type. This test ignores device, tool, path and pattern conditions. Use Workspace Simulation to compare active policies."
               />
               <CardContent>
                 {!canTestSinglePolicy ? (
@@ -915,6 +932,7 @@ export function SimulatorPage() {
                 ) : (
                   <form
                     onSubmit={(e) => void handleRunPolicyTest(e)}
+                    onChange={() => setTestResult(null)}
                     className="space-y-4"
                   >
                     {testError && (
@@ -925,7 +943,7 @@ export function SimulatorPage() {
                       />
                     )}
 
-                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <fieldset disabled={testingPolicy} className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
                       <div>
                         <label
                           htmlFor="test-policy-select"
@@ -1032,7 +1050,7 @@ export function SimulatorPage() {
                           className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900"
                         />
                       </div>
-                    </div>
+                    </fieldset>
 
                     <div className="flex justify-end border-t border-slate-100 pt-4">
                       <button
@@ -1056,7 +1074,7 @@ export function SimulatorPage() {
             <Card>
               <CardHeader
                 title="Policy Version Test Result"
-                subtitle="Evaluates enabled rules within the selected version snapshot."
+                subtitle="Field-only preview, not permission to act. Device protections and hard blocks still apply."
               />
               <CardContent>
                 {testingPolicy ? (
@@ -1071,7 +1089,7 @@ export function SimulatorPage() {
                     <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 p-4">
                       <div>
                         <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                          Decision
+                          Preview decision
                         </p>
                         <div className="mt-2">
                           <PolicyEffectBadge

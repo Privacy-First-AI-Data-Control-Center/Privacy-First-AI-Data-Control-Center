@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
+  define: { 'import.meta.env.VITE_LEGACY': 'true' },
   plugins: [react(), tailwindcss()],
   server: {
     port: 5173,

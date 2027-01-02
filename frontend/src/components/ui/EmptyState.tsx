@@ -18,16 +18,16 @@ export function EmptyState({
 }: EmptyStateProps) {
   return (
     <div
-      className={`flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white/70 px-6 py-12 text-center ${className}`}
+      className={`flex min-w-0 flex-col wrap-anywhere items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white/70 px-4 py-8 sm:px-6 sm:py-12 text-center ${className}`}
     >
-      <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-slate-100 text-slate-500 ring-1 ring-slate-200/80">
+      <div aria-hidden="true" className="flex h-12 w-12 items-center justify-center rounded-xl bg-slate-100 text-slate-500 ring-1 ring-slate-200/80">
         {icon ?? <Inbox className="h-5 w-5" />}
       </div>
-      <h3 className="mt-4 text-sm font-semibold text-slate-900">{title}</h3>
-      <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-500">
-        {description}
-      </p>
-      {action && <div className="mt-5">{action}</div>}
+      <div role="status" className="mt-4 max-w-md">
+        <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
+        <p className="mt-1.5 text-sm leading-relaxed text-slate-600">{description}</p>
+      </div>
+      {action && <div className="mt-5 flex max-w-full flex-wrap justify-center gap-2">{action}</div>}
     </div>
   );
 }

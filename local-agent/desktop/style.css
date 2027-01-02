@@ -169,3 +169,28 @@ input[type='checkbox'] {
 #vault-output {
   user-select: none;
 }
+
+.mode-fields { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+.mode-fields label { flex: 1 1 145px; }
+.mode-fields select {
+  width: 100%;
+  display: block;
+  font: inherit;
+  color: inherit;
+  background: white;
+  border: 1px solid #b2c8c5;
+  border-radius: 8px;
+  padding: 8px;
+}
+#local-rules { border-top: 1px solid #d3e4e1; }
+#local-rules summary { color: #145c54; font-weight: 650; padding-bottom: 5px; }
+#local-rules summary small { color: #23544e; display: inline-block; font-weight: 500; background: #e5f4ef; margin-left: 8px; border-radius: 10px; padding: 2px 8px; }
+#local-rules fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+#local-rules legend, #local-rules h3 { font-size: 15px; font-weight: 650; padding: 0; margin: 14px 0 6px; }
+.rule-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(255px,100%),1fr)); gap: 6px; margin-bottom: 8px; }
+.rule-grid label { display: flex; align-items: center; padding: 8px; gap: 8px; font-size: 14px; background: #f4f8f7; border: 1px solid #dce9e5; border-radius: 8px; cursor: pointer; overflow-wrap: anywhere; }
+.rule-grid label:has(:checked) { background: #fff3ea; color: #773820; border-color: #e4ac85; }
+.rule-grid input { flex: none; accent-color: #a44120; }
+#rule-folders { max-height: 205px; overflow-y: auto; }
+#local-rules p { font-size: 14px; line-height: 1.45; }
+#rule-feedback { margin-bottom: 0; color: #23544e; }

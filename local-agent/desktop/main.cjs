@@ -29,12 +29,28 @@ function render() {
     view.error = 'Check launch-at-login permissions.';
   }
   win.webContents.send('view', { ...view, busy, login });
-  const status = `${title} · ${view.connection}`;
+  const p = view.protection;
+  const modes = ['normal', 'moderate', 'strict'];
+  const label = m => m[0].toUpperCase() + m.slice(1);
+  const modeStatus = p ? (view.acknowledged ? 'Active' : 'Pending') + ' · ' + label(p.mode) : 'Mode unavailable';
+  const status = `${title} · ${view.connection} · ${modeStatus}`;
+  const canSet = !!p && !!view.port && !busy && view.connection === 'Online' && (!view.sync || view.sync === 'applied');
   tray.setToolTip(status);
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: status, enabled: false },
       { label: 'Open agent', click: show },
+      { label: 'Device mode · ' + modeStatus, enabled: canSet,
+        submenu: [
+          ...modes.map((mode, i) => ({
+            label: label(mode), type: 'radio', checked: view.acknowledged && p?.mode === mode,
+            enabled: canSet && i >= modes.indexOf(p.minimum),
+            click: () => run('protection', {mode, minutes: null, tool: null}),
+          })),
+          { type: 'separator' },
+          { label: 'Clear device preference', enabled: canSet, click: () => run('protection', {mode:null, minutes:null, tool:null}) },
+        ],
+      },
       { label: 'Sync now', enabled: !!view.port && !busy, click: () => run('refresh') },
       { type: 'separator' },
       { label: 'Quit and stop listener…', click: () => run('quit') },
@@ -79,9 +95,10 @@ function call(action, data) {
     };
     const done = (result) => {
       // A tick and a vault operation can overlap. Never deliver a vault result to render().
-      if (Object.hasOwn(result, 'vault') !== (action === 'vault')) return;
+      if (Object.hasOwn(result, 'vault') !== (action === 'vault') ||
+          Object.hasOwn(result, 'rules') !== (action === 'rules')) return;
       clear();
-      resolve(action === 'vault' ? result.vault : result);
+      resolve(action === 'vault' ? result.vault : action === 'rules' ? result.rules : result);
     };
     function clear() {
       child.off('exit', fail);
@@ -99,6 +116,32 @@ function call(action, data) {
 const localPage = pathToFileURL(join(__dirname, 'index.html')).href;
 let vaultBusy = false;
 let visibilityEpoch = 0;
+let rulesBusy = false;
+async function manageRules(event, input) {
+  const failed = {failed:true}, epoch = visibilityEpoch, child = worker;
+  const trusted = () => !quitting && child?.connected && child === worker && epoch === visibilityEpoch &&
+    !win.isDestroyed() && win.isVisible() && !win.isMinimized() && event.sender === win.webContents &&
+    event.senderFrame === win.webContents.mainFrame && event.senderFrame?.url === localPage;
+  if (rulesBusy || process.platform !== 'linux' || !trusted()) return failed;
+  rulesBusy = true;
+  try {
+    if (input.op === 'choose') {
+      const picked = await dialog.showOpenDialog(win, {title:'Block folders for Antigravity',
+        properties:['openDirectory','multiSelections'],buttonLabel:'Add to block list'});
+      return !picked.canceled && trusted() ? {folders:picked.filePaths} : {cancelled:true};
+    }
+    if (input.op === 'save') {
+      const {folders,commands} = input.rules;
+      if (!Array.isArray(folders) || !Array.isArray(commands) || folders.length>64 || commands.length>7) return failed;
+      const {response} = await dialog.showMessageBox(win, {type:'question',buttons:['Cancel','Apply blocks'],
+        defaultId:0,cancelId:0,message:'Replace your local Antigravity blocks?',
+        detail:`${folders.length} folders and ${commands.length} actions will be blocked. Unchecked blocks will be removed. Workspace rules still apply.`});
+      if (response!==1 || !trusted()) return {cancelled:true};
+    } else if (input.op !== 'list') return failed;
+    const result = await call('rules', input);
+    return trusted() ? result : failed;
+  } catch { return failed; } finally { rulesBusy = false; }
+}
 async function manageVault(event, input) {
   const failed = { failed: true };
   const epoch = visibilityEpoch;
@@ -205,6 +248,19 @@ async function run(action, data) {
   clearTimeout(timer);
   if (action !== 'tick') render();
   try {
+    if (['hookOn','hookOff','workMode','strictMode'].includes(action)) {
+      if (vaultBusy || !worker?.connected || !win.isVisible() || win.isMinimized()) return;
+      const epoch = visibilityEpoch;
+      const detail = {
+        hookOn: 'Add the Privacy First user hook to AGY. Local checks may block actions if the agent is offline. Restart AGY afterwards.',
+        hookOff: 'Remove only the Privacy First AGY hook. AGY will no longer be checked or masked. Restart AGY afterwards.',
+        workMode: 'Allow filtered home directory listings and two scanned GitHub search schemas for this session. This does not turn the hook on.',
+        strictMode: 'Restrict AGY discovery to your protected project. This does not change the hook setting.',
+      }[action];
+      const {response} = await dialog.showMessageBox(win,{type:'warning',message:'Change Antigravity settings?',detail,buttons:['Cancel','Confirm'],defaultId:0,cancelId:0});
+      if (response !== 1 || epoch !== visibilityEpoch || quitting || !win.isVisible() || win.isMinimized()) return;
+      data = undefined;
+    }
     if (action === 'login') {
       startup.set(data === true);
       return;
@@ -285,6 +341,7 @@ async function ready() {
     },
   });
   win.setMenu(null);
+  ipcMain.handle('rules', manageRules);
   ipcMain.handle('vault', manageVault);
   for (const name of ['hide', 'minimize']) win.on(name, () => {
     visibilityEpoch++;
@@ -302,6 +359,9 @@ async function ready() {
   tray.on('click', show);
   ipcMain.on('action', (event, action, data) => {
     if (event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) return;
+    if (['hookOn','hookOff','workMode','strictMode'].includes(action) && event.senderFrame?.url === localPage) {
+      run(action); return;
+    }
     if (
       [
         'connect',
@@ -311,6 +371,7 @@ async function ready() {
         'repair',
         'disconnect',
         'refresh',
+        'protection',
         'preview',
         'configure',
         'test',

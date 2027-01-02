@@ -142,6 +142,21 @@ function inventory(rows) {
     ];
   });
 }
+const modes = ['normal', 'moderate', 'strict'];
+const supported = ['antigravity', 'claude-code', 'gemini-cli', 'codex', 'cursor'];
+function policyView(p) {
+  if (!p || !Number.isSafeInteger(p.revision) || p.revision < 0 ||
+      !modes.includes(p.minimum) || modes.indexOf(p.mode) < modes.indexOf(p.minimum) ||
+      (p.nextExpiry !== null && !iso(p.nextExpiry))) return null;
+  const tools = {}, floors = {};
+  for (const id of supported) {
+    if (!modes.includes(p.floors?.[id]) || modes.indexOf(p.tools?.[id]) < modes.indexOf(p.floors[id]) ||
+        modes.indexOf(p.floors[id]) < modes.indexOf(p.minimum)) return null;
+    tools[id] = p.tools[id];
+    floors[id] = p.floors[id];
+  }
+  return { revision: p.revision, mode: p.mode, minimum: p.minimum, tools, floors, nextExpiry: p.nextExpiry };
+}
 export class Controller {
   constructor({ origin, store, dir, tools, port = 0 }) {
     this.pairing = new Pairing(origin);
@@ -169,6 +184,8 @@ export class Controller {
       detector: false,
       version: null,
       sync: 'pending',
+      protection: null,
+      acknowledged: false,
       lastSync: null,
       lastContact: null,
       backlog: null,
@@ -176,7 +193,7 @@ export class Controller {
     };
   }
   // Never merge vault replies into view, heartbeat, or ordinary action errors.
-  async vault({ op, id, value, text, service }) {
+  async vault({ op, id, value, text, service, spec, until }) {
     const vault = this.server?.privateVault;
     if (!vault) return { off: true };
     const failed = { failed: true };
@@ -195,6 +212,13 @@ export class Controller {
       const matches = rows.filter((row) => name(row.token) === id);
       if (matches.length !== 1) return failed;
       const { token } = matches[0];
+      if (op === 'execute') {
+        if (!Number.isSafeInteger(until) || until <= Date.now() || until > Date.now()+30000 ||
+            !['SECRET_KEY','AUTH_TOKEN'].includes(matches[0].kind) ||
+            !['github-profile','openai-models','custom'].includes(service)) return failed;
+        const status = await vault.request(token, service, spec, until);
+        return Number.isInteger(status) && status >= 100 && status < 600 ? {status} : failed;
+      }
       if (op === 'copy') return { token };
       if (op === 'revoke' || op === 'remove') {
         vault[op](token);
@@ -217,6 +241,8 @@ export class Controller {
       await this.server.close();
       this.server = null;
       this.view.port = null;
+      this.view.protection = null;
+      this.view.acknowledged = false;
       this.view.detector = false;
     }
   }
@@ -275,6 +301,29 @@ export class Controller {
             if (p) await this.enroll(p);
           } else if (this.server) await this.sync();
           break;
+        case 'protection': {
+          fallback = 'Could not confirm mode change. Sync and check your workspace minimum.';
+          const p = v.protection;
+          if (!this.server || !this.profile || !p || v.connection !== 'Online' || v.sync !== 'applied' ||
+              !data || Object.keys(data).sort().join(',') !== 'minutes,mode,tool') throw Error();
+          const { tool, minutes, mode } = data;
+          const minimum = tool === null ? p.minimum : p.floors[tool];
+          if ((tool !== null && !supported.includes(tool)) || ![null, 15, 60, 480].includes(minutes) ||
+              (mode === null ? minutes !== null : modes.indexOf(mode) < modes.indexOf(minimum))) throw Error();
+          v.acknowledged = false;
+          try {
+            const saved = await post(this.profile.base, '/agent/protection',
+              { revision: p.revision, tool, mode, minutes }, this.profile);
+            if (saved.revision !== p.revision + 1) throw Error();
+            await this.sync(true);
+            if (!v.protection || v.protection.revision < saved.revision) v.acknowledged = false;
+            v.message = v.acknowledged ? 'Agent acknowledged the updated policy.' : 'Saved. Waiting for policy acknowledgement.';
+          } catch (e) {
+            if (e instanceof Revoked && this.profile) return this.revoke(e);
+            throw e;
+          }
+          break;
+        }
         case 'refresh':
           if (this.server) await this.sync(true);
           break;
@@ -402,6 +451,7 @@ export class Controller {
   async sync(force = false, initial = false) {
     const v = this.view,
       p = this.profile;
+    v.acknowledged = false;
     try {
       if (!initial) await this.heartbeat();
       v.connection = v.lastContact ? 'Online' : 'Offline';
@@ -413,6 +463,7 @@ export class Controller {
       ? await this.local('/policies/sync', 'POST')
       : await this.local('/policies');
     const { queue } = await this.local('/health');
+    v.protection = policyView(policy.protection);
     v.detector = policy.detector === true;
     v.backlog = queue.pendingCount;
     v.failed = queue.failedCount;
@@ -441,6 +492,8 @@ export class Controller {
         p,
       );
       if (reply.ok !== true) throw new Notice('Inventory not acknowledged.');
+      v.acknowledged = !!v.protection && sync === 'applied' && !!version &&
+        reply.acknowledged === true && reply.desiredVersion === version;
       v.error = '';
     } catch (e) {
       if (e instanceof Revoked) return this.revoke(e);

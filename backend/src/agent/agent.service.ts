@@ -1,3 +1,4 @@
+import { readProtection, forDevice, type Protection } from './protection.js';
 import { randomBytes,createHash } from 'node:crypto';
 import {
   BadRequestException,
@@ -423,7 +424,7 @@ export class AgentService {
     };
   }
 
-  async getActivePolicies(workspaceId: number, deviceId?: string) {
+  async getActivePolicies(workspaceId: number, deviceId?: string, settings?: Protection) {
     const activePolicies = await this.policyRepo.find({
       where: {
         status: PolicyStatus.ACTIVE,
@@ -465,6 +466,7 @@ export class AgentService {
       }),
     );
 
+    const protection = settings ?? await readProtection(this.policyRepo.manager, workspaceId);
     const issuedAt = new Date();
     const expiresAt = new Date(issuedAt.getTime() + POLICY_SNAPSHOT_TTL_MS);
     const maxVersion = policiesWithRules.reduce(
@@ -473,10 +475,11 @@ export class AgentService {
     );
 
     return {
-      schemaVersion: 1,
+      schemaVersion: 2,
+      protection: deviceId ? forDevice(protection, deviceId, issuedAt.getTime()) : undefined,
       workspaceId,
       deviceId: deviceId ?? null,
-      version: `v${maxVersion}-${createHash('sha256').update(JSON.stringify(policiesWithRules)).digest('hex').slice(0,16)}`,
+      version: `v${maxVersion}-${createHash('sha256').update(JSON.stringify([policiesWithRules, protection])).digest('hex').slice(0,16)}`,
       issuedAt: issuedAt.toISOString(),
       expiresAt: expiresAt.toISOString(),
       syncedAt: issuedAt.toISOString(),
